@@ -26,7 +26,7 @@
 /**
  * @brief Displays the boot guide image.
  */
-void display_boot_guide_image(void);
+bool display_boot_guide_image(void);
 
 /**
  * @brief Restores factory settings and reinitializes runtime state.
@@ -94,3 +94,15 @@ void app_manager_mark_activity(void);
  * @param in_progress True while a refresh is running, otherwise false.
  */
 void app_manager_set_refresh_in_progress(bool in_progress);
+
+/**
+ * @brief Locks the shared display canvas for a complete draw/push transaction.
+ *
+ * The lock is recursive and serializes canvas rendering across tasks.
+ */
+void app_manager_canvas_lock(void);
+
+/**
+ * @brief Releases the shared display canvas lock.
+ */
+void app_manager_canvas_unlock(void);

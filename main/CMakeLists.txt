@@ -11,6 +11,8 @@ idf_component_register(
         "hal/hal.cpp"
         "hal/papercolor_model.cpp"
         "apps/local_photo_slideshow/local_photo_slideshow.cpp"
+        "apps/local_photo_slideshow/default_album.cpp"
+        "apps/local_photo_slideshow/default_album_runtime.cpp"
         "apps/ezdata_photo_push/ezdata_photo_push.cpp"
         "hal/utils/image/image_utils.cpp"
         "hal/utils/image/epd_calibration.cpp"
@@ -46,3 +48,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE APP_ASSETS_USE_EMBEDDED=${AP
 target_add_binary_data(${COMPONENT_LIB} "apps/app_server/index.html" TEXT)
 target_add_binary_data(${COMPONENT_LIB} "assets/PaperColor.png" BINARY)
 target_add_binary_data(${COMPONENT_LIB} "assets/arrowClickToPowerOn.png" BINARY)
+target_add_binary_data(${COMPONENT_LIB} "assets/PowerOn_firmware.png" BINARY)
+target_add_binary_data(${COMPONENT_LIB} "assets/WiFiConfig.png" BINARY)
+target_add_binary_data(${COMPONENT_LIB} "assets/MaxAlbum_imaged001.png" BINARY)
+target_add_binary_data(${COMPONENT_LIB} "assets/MaxAlbum_imaged002.png" BINARY)
