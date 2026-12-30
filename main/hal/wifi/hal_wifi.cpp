@@ -255,7 +255,11 @@ esp_err_t WiFiManager::connect(const std::string& ssid, const std::string& passw
     } else {
         target = _mode;
     }
-    ESP_ERROR_CHECK(setMode(target));
+    esp_err_t err = setMode(target);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "setMode(%d) fail: %s", (int)target, esp_err_to_name(err));
+        return err;
+    }
 
     wifi_config_t cfg{};
     std::strncpy(reinterpret_cast<char*>(cfg.sta.ssid), ssid.c_str(), sizeof(cfg.sta.ssid) - 1);
@@ -267,11 +271,15 @@ esp_err_t WiFiManager::connect(const std::string& ssid, const std::string& passw
     _configured_ssid     = ssid;
     _configured_password = password;
 
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
+    err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_set_config fail: %s", esp_err_to_name(err));
+        return err;
+    }
 
     xEventGroupClearBits(_event_group, BIT_CONNECTED | BIT_FAIL | BIT_GOT_IP);
 
-    esp_err_t err = esp_wifi_connect();
+    err = esp_wifi_connect();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_wifi_connect fail: %s", esp_err_to_name(err));
         return err;

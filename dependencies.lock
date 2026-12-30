@@ -1,6 +1,6 @@
 dependencies:
   espressif/cmake_utilities:
-    component_hash: 05165f30922b422b4b90c08845e6d449329b97370fbd06309803d8cb539d79e3
+    component_hash: afc935d5a93cda71ce3223b817de128d07484439d585e6fe613bde820e17f36a
     dependencies:
     - name: idf
       require: private
@@ -8,9 +8,9 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 1.1.1
+    version: 1.4.1
   espressif/esp_tinyusb:
-    component_hash: fa0c96d7bdc3fe37383d735e2839a9007200a0b6bc039458d45d004b50146e81
+    component_hash: cfb066b239957ebfba5f7a7764e534b3000d3b400fd42d11bedb6ee5e6eaf3c9
     dependencies:
     - name: idf
       require: private
@@ -27,9 +27,10 @@ dependencies:
     - esp32s3
     - esp32p4
     - esp32h4
-    version: 2.1.1
+    - esp32s31
+    version: 2.4.0
   espressif/i2c_bus:
-    component_hash: 804ec068d163570fd367b279a310ca383484630d2310c586b50def0bcf21de13
+    component_hash: 483112c1619c54c38d0b734fb25f1678733267858a77b7af2f48cc7db6dbbd84
     dependencies:
     - name: espressif/cmake_utilities
       registry_url: https://components.espressif.com
@@ -41,9 +42,9 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 1.5.1
+    version: 1.5.2
   espressif/mdns:
-    component_hash: 8bcf12e37c58c1d584aef32a02b92548124c7a3a9fcf548d3235c844a035e0f0
+    component_hash: 29c9a54a0ac5bc47ef6bc6fad0e25562e93e4daba858a9742b7a8e3c3077503f
     dependencies:
     - name: idf
       require: private
@@ -51,7 +52,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.11.1
+    version: 1.16.1
   espressif/qrcode:
     component_hash: 31e70991ce22f28d73a4386417fc9c0993f61e1aab1832474fd9e3db8da9dcbd
     dependencies: []
@@ -60,7 +61,7 @@ dependencies:
       type: service
     version: 0.2.0
   espressif/tinyusb:
-    component_hash: a40b7f67df6ac254a4afd96c6401cc56f2059ae747d6d7e66b568bca53ad0edc
+    component_hash: 95e10bf67a64897daadb95681c032cfbbdc77240931fc23f47709a254a3db290
     dependencies:
     - name: idf
       require: private
@@ -74,13 +75,20 @@ dependencies:
     - esp32p4
     - esp32h4
     - esp32s31
-    version: 0.19.0~3
+    version: 0.21.0~6
   idf:
     source:
       type: idf
-    version: 5.5.1
+    version: 5.5.7
+  m5stack/m5gfx:
+    component_hash: dd10a76822c1f05a750907b255239f16e67009359180889c030ff9a170ded48c
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.3.2
   m5stack/m5pm1:
-    component_hash: 0b6a36a3a8a3bfd4d2e8c8bc9924a5ff8d35fe23e0114f3f34c80418460316e6
+    component_hash: 731f79d0629e245787440f5419aac5d7a82befeb25f97689d6a2d0331a24a72d
     dependencies:
     - name: espressif/i2c_bus
       registry_url: https://components.espressif.com
@@ -92,12 +100,13 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.0.6
+    version: 1.0.7
 direct_dependencies:
 - espressif/esp_tinyusb
 - espressif/mdns
 - espressif/qrcode
+- m5stack/m5gfx
 - m5stack/m5pm1
-manifest_hash: de377dd111f3ad878250f0acf10aab0c29c81809f0cd3a63bcb98b8d845da013
+manifest_hash: 1e1e1ac3fad61cad74f610523590686131a8ec829a4d299d078f686cbd64c474
 target: esp32s3
 version: 2.0.0

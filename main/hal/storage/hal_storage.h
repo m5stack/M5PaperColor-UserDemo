@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "sdkconfig.h"
 #include "esp_err.h"
 #include "sdmmc_cmd.h"
 #include "tinyusb_msc.h"
