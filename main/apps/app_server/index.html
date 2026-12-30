@@ -805,6 +805,29 @@ SPDX-License-Identifier: MIT
   color: #999;
 }
 
+.preview-config-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid #d7dbe0;
+  border-radius: 8px;
+  background: #f7f8fa;
+  color: #555;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.preview-config-notice.error {
+  border-color: #e6b8b3;
+  background: #fff5f5;
+  color: #8a2c24;
+}
+.preview-config-pending .device-preview-shell {
+  visibility: hidden;
+}
+
 .settings-label {
   color: #333;
   margin-right: 2px;
@@ -969,6 +992,30 @@ SPDX-License-Identifier: MIT
 
 /* ========== Toggle Switch ========== */
 .toggle-wrap { display: flex; align-items: center; gap: 10px; }
+.help-tip-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; flex-shrink: 0;
+  border: 1.5px solid #8a817a; border-radius: 50%;
+  background: transparent; color: #5c544e;
+  font: inherit; font-size: 13px; font-weight: 700; line-height: 1;
+  cursor: help;
+}
+.help-tip-btn:hover { background: #f4f0eb; color: #000; }
+.help-tip-btn:focus-visible { outline: 2px solid #336699; outline-offset: 2px; }
+.help-tip {
+  position: fixed; left: 0; top: 0; z-index: 1100;
+  box-sizing: border-box; width: min(320px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px); max-height: calc(100vh - 24px);
+  overflow-y: auto; padding: 12px 14px; border-radius: 10px;
+  background: #332C2B; color: #fff; font-size: 12px; font-weight: 400;
+  line-height: 1.55; text-align: left; white-space: normal;
+  overflow-wrap: anywhere; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+}
+.help-tip-title { font-weight: 600; margin-bottom: 6px; }
+.help-tip ul { margin: 0 0 6px; padding-left: 16px; }
+.help-tip li { margin: 0 0 3px; }
+.help-tip p { margin: 0 0 6px; }
+.help-tip p:last-child { margin-bottom: 0; }
 .toggle {
   position: relative; width: 48px; height: 28px; flex-shrink: 0;
 }
@@ -1173,6 +1220,9 @@ SPDX-License-Identifier: MIT
 
 /* ========== Hidden Utility ========== */
 .hidden { display: none !important; }
+.preview-container.rot-180 .preview-composition,
+.preview-container.rot-180 .preview-ink-canvas,
+.preview-container.rot-180 .preview-placeholder { transform: rotate(180deg); }
 </style>
 </head>
 <body>
@@ -1200,6 +1250,7 @@ SPDX-License-Identifier: MIT
         </span>
       </div>
       <span class="mode-badge hidden" id="mode-badge"></span>
+      <span id="device-status-text" style="font-size:12px;margin-left:8px;"></span>
     </div>
   </div>
 
@@ -1305,7 +1356,7 @@ SPDX-License-Identifier: MIT
   <!-- ===== Mode Configuration Page ===== -->
   <div id="mode-page" class="page">
     <div class="page-shell page-shell-fill mode-page-layout">
-      <div class="mode-config mode-layout" data-mode="mode_1" id="mode-1-config">
+      <div class="mode-config mode-layout preview-config-pending" data-mode="mode_1" id="mode-1-config">
         <div class="card mode-main-card">
           <div class="mode-topbar">
             <h1 class="page-title">Photo Slideshow</h1>
@@ -1314,7 +1365,11 @@ SPDX-License-Identifier: MIT
           <div class="mode-main-layout">
             <div class="mode-main-side">
               <div>
-                <div class="section-title">Preview &amp; Edit <span class="status-inline" id="orientation-label">600&times;400</span></div>
+                <div class="section-title">Preview &amp; Edit <span class="status-inline" id="orientation-label">Loading...</span></div>
+                <div class="preview-config-notice hidden" id="preview-config-notice" role="status" aria-live="polite">
+                  <span id="preview-config-notice-text">Loading device configuration...</span>
+                  <button class="btn btn-outline btn-sm hidden" id="preview-config-retry" type="button" onclick="retryLoadModeConfig()">Retry</button>
+                </div>
                 <div class="device-preview-shell">
                   <div class="device-frame" id="device-frame">
                     <div class="preview-container" id="preview-container">
@@ -1448,9 +1503,11 @@ SPDX-License-Identifier: MIT
           <div class="section-title">Display</div>
           <div style="margin-bottom:14px;">
             <label class="form-label">Orientation</label>
-            <div class="segmented" id="orient-seg">
-              <button data-val="landscape" class="active" onclick="selectOrient('landscape')"><span class="seg-title">Landscape</span><span class="seg-meta">600&times;400</span></button>
-              <button data-val="portrait" onclick="selectOrient('portrait')"><span class="seg-title">Portrait</span><span class="seg-meta">400&times;600</span></button>
+            <div class="segmented" id="orient-seg" style="grid-template-columns:repeat(2,1fr);">
+              <button data-rotation="0" onclick="selectRotation(0)"><span class="seg-title">Landscape</span><span class="seg-meta">0&deg;</span></button>
+              <button data-rotation="1" class="active" onclick="selectRotation(1)"><span class="seg-title">Portrait</span><span class="seg-meta">90&deg;</span></button>
+              <button data-rotation="2" onclick="selectRotation(2)"><span class="seg-title">Landscape</span><span class="seg-meta">180&deg;</span></button>
+              <button data-rotation="3" onclick="selectRotation(3)"><span class="seg-title">Portrait</span><span class="seg-meta">270&deg;</span></button>
             </div>
           </div>
           <div style="margin-bottom:12px;">
@@ -1471,7 +1528,7 @@ SPDX-License-Identifier: MIT
               <span style="font-size:14px;font-weight:500;">Low Power Mode</span>
             </div>
             <div style="margin-top:8px;font-size:12px;line-height:1.55;color:var(--muted);">
-              In low-power boot, the device powers off 1 minute after AP disconnects. With Auto Slideshow on, it wakes on schedule, refreshes the photo, then returns to sleep. Note: manual double-press shutdown disables auto wake.
+              Low Power Mode powers off after 60 seconds with no AP client, button activity, or refresh in progress, even if Auto Slideshow is off (the power button still wakes the device). With Auto Slideshow on, the device wakes on the RTC schedule anchored to the wake minute, skips missed intervals, keeps a safety margin before shutdown, refreshes the photo, then returns to sleep. Turning Auto Slideshow off clears the scheduled RTC alarm and PM1 RTC wake while keeping the power button.
             </div>
           </div>
           <div class="form-group hidden" id="interval-group">
@@ -1519,6 +1576,17 @@ SPDX-License-Identifier: MIT
               <span style="font-size:14px;font-weight:500;">Enable boot sound</span>
             </div>
           </div>
+          <div class="form-group" id="settings-prompt-sound-group">
+            <label class="form-label">Prompt sound</label>
+            <div class="toggle-wrap">
+              <label class="toggle">
+                <input type="checkbox" id="settings-prompt-sound-toggle" onchange="onSettingsPromptSoundChange()">
+                <span class="slider"></span>
+              </label>
+              <span style="font-size:14px;font-weight:500;">Enable prompt sound</span>
+              <button type="button" class="help-tip-btn" id="prompt-sound-help-btn" aria-label="About prompt sounds" aria-expanded="false" aria-controls="prompt-sound-help-tip">!</button>
+            </div>
+          </div>
         </div>
 
         <!-- System -->
@@ -1533,6 +1601,18 @@ SPDX-License-Identifier: MIT
         <button class="btn btn-success btn-block hidden" id="settings-save-btn" onclick="saveWiFiSettings()">Save</button>
       </div>
     </div>
+  </div>
+
+  <div class="help-tip hidden" id="prompt-sound-help-tip" role="tooltip">
+    <div class="help-tip-title">Prompt sounds &amp; keys (PaperColor MAX only)</div>
+    <ul>
+      <li><strong>A / B single click:</strong> one short beep on release; A selects the previous photo, B the next photo.</li>
+      <li><strong>Same-key second click within 0.3 s:</strong> a second short beep; A rotates the display 90&deg; counter-clockwise, B rotates 90&deg; clockwise. The final photo refreshes 0.8 s after the last action.</li>
+      <li><strong>Hold one key 5 s:</strong> one long high beep; opens the Wi-Fi setup AP and shows the Wi-Fi config QR code in both modes and when no mode is selected. Releasing does not trigger another action. The A+B combo is disabled.</li>
+      <li><strong>Manual refresh:</strong> one rising tone on success, one falling tone on failure.</li>
+      <li><strong>Wi-Fi connect (manual or configured boot):</strong> two rising tones on success; three short low tones once on failure. Unconfigured Wi-Fi stays silent and background reconnects do not beep again.</li>
+    </ul>
+    <p>Automatic slideshow and timed RTC wake refreshes stay silent. prompt_sound is independent from boot_sound. The original PaperColor (non-MAX) button behavior is unchanged.</p>
   </div>
 
   <!-- ===== Confirm Dialog ===== -->
@@ -1554,15 +1634,328 @@ SPDX-License-Identifier: MIT
 
 </div>
 
-<script>
-// ==================== Global State ====================
-let currentMode = null;
-let selectedWifiMode = null;
-let lockedWifiMode = null;
-let compositionImages = [];
-let selectedImageId = null;
-let nextCompositionImageId = 1;
-const PREVIEW_MAX_SCALE = 10;
+<script id="pv61522-algorithm">
+/*
+ * PV61522 two-mode quantization: pure JS port of the M5GFX source
+ * (components/M5GFX/src/lgfx/v1/panel/Panel_PV61522_dither.inl and
+ * Panel_PV61522.inl: nearest -> epd_fastest; dither -> epd_quality).
+ *
+ * API: pv61522Quantize565(pixels, width, height, mode) -> Uint8Array
+ *   pixels: row-major Uint16Array of numeric/native RGB565 values
+ *           (0bRRRRRGGGGGGBBBBB; red bits 15..11, green 10..5, blue 4..0).
+ *           These are the same standard RGB565 words that the PC runner
+ *           load_rgb565_words() byte-swaps into swap565_t storage.
+ *   mode:   "nearest" (epd_fastest zero diffusion) | "dither" (epd_quality)
+ *   return: width * height bytes, row-major in the same top-left to
+ *           bottom-right order as the input. Each byte is a PV61522 wire code
+ *           from {0,1,2,3,5,6}; code 4 is reserved, so the wire values are
+ *           NOT dense palette indices. This matches the logical pixel codes
+ *           produced by PC runner decode_wire() after unpacking the panel
+ *           nibble stream. Palette index -> wire code is pv_pal_wire below.
+ *   The input is not modified.
+ */
+(function (root) {
+  "use strict";
+
+  var PV_STD_COLORS = [
+    [0, 0, 0], [255, 255, 255], [255, 255, 0],
+    [255, 0, 0], [0, 0, 255], [0, 255, 0]
+  ];
+  var PV_STD_WIRE = [0, 1, 2, 3, 5, 6];
+  // Calibrated six-ink palette in K,W,R,G,B,Y index order (8-bit domain).
+  var PV_PAL8 = [
+    [24, 18, 25], [255, 255, 255], [159, 34, 25],
+    [81, 114, 83], [18, 98, 197], [255, 255, 45]
+  ];
+  var PV_PAL_WIRE = [0, 1, 3, 6, 5, 2];
+
+  var PV_COEF = [];
+  var PV_NORM = [];
+  for (var pi = 0; pi < 6; ++pi) {
+    PV_COEF.push([2 * PV_PAL8[pi][0], 2 * PV_PAL8[pi][1], 2 * PV_PAL8[pi][2]]);
+    PV_NORM.push(PV_PAL8[pi][0] * PV_PAL8[pi][0] +
+                 PV_PAL8[pi][1] * PV_PAL8[pi][1] +
+                 PV_PAL8[pi][2] * PV_PAL8[pi][2]);
+  }
+
+  function pvMix3(w0, c0, w1, c1, w2, c2) {
+    return Math.floor((w0 * c0 + w1 * c1 + w2 * c2 + 50) / 100);
+  }
+  var PV_CY_FULL = [
+    pvMix3(55, PV_PAL8[3][0], 20, PV_PAL8[4][0], 25, PV_PAL8[1][0]),
+    pvMix3(55, PV_PAL8[3][1], 20, PV_PAL8[4][1], 25, PV_PAL8[1][1]),
+    pvMix3(55, PV_PAL8[3][2], 20, PV_PAL8[4][2], 25, PV_PAL8[1][2])
+  ];
+  var PV_MG_FULL = [
+    pvMix3(46, PV_PAL8[2][0], 39, PV_PAL8[4][0], 15, PV_PAL8[1][0]),
+    pvMix3(46, PV_PAL8[2][1], 39, PV_PAL8[4][1], 15, PV_PAL8[1][1]),
+    pvMix3(46, PV_PAL8[2][2], 39, PV_PAL8[4][2], 15, PV_PAL8[1][2])
+  ];
+
+  // Read-only tables generated with the same formulas as the C++ tables.
+  var PV_SMOOTH = new Uint16Array(257);
+  for (var st = 0; st <= 256; ++st) {
+    PV_SMOOTH[st] = Math.floor((st * st * (768 - 2 * st)) / 65536);
+  }
+  var PV_RCP = new Uint32Array(254);
+  for (var rd = 2; rd <= 255; ++rd) {
+    PV_RCP[rd - 2] = Math.ceil(4294967296 / rd);
+  }
+
+  function pvClamp(v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+  function pvRamp(x, lo, hi) {
+    if (x <= lo) return 0;
+    if (x >= hi) return 256;
+    return Math.floor(((x - lo) * 256) / (hi - lo));
+  }
+
+  function pvDivRcp(num, d) {
+    return Math.floor((num * PV_RCP[d - 2]) / 4294967296);
+  }
+
+  function pvMatchOriginal(r, g, b) {
+    var bestD = 2147483647;
+    var best = 0;
+    for (var i = 0; i < 6; ++i) {
+      var dr = r - PV_STD_COLORS[i][0];
+      var dg = g - PV_STD_COLORS[i][1];
+      var db = b - PV_STD_COLORS[i][2];
+      var d = dr * dr + dg * dg + db * db;
+      if (d < bestD) { bestD = d; best = PV_STD_WIRE[i]; }
+    }
+    return best;
+  }
+
+  function pvMatchQuality(r, g, b, c, br, bg, bb) {
+    var rg = r + g;
+    var x50 = PV_COEF[0][2] * b;
+    var s0 = PV_COEF[0][0] * r + PV_COEF[0][1] * g + x50 - PV_NORM[0];
+    var s1 = PV_COEF[1][0] * (rg + b) - PV_NORM[1];
+    var s2 = PV_COEF[2][0] * r + PV_COEF[2][1] * g + x50 - PV_NORM[2];
+    var s3 = PV_COEF[3][0] * r + PV_COEF[3][1] * g + PV_COEF[3][2] * b - PV_NORM[3];
+    var s4 = PV_COEF[4][0] * r + PV_COEF[4][1] * g + PV_COEF[4][2] * b - PV_NORM[4];
+    var s5 = s1 - (PV_COEF[1][2] - PV_COEF[5][2]) * b + (PV_NORM[1] - PV_NORM[5]);
+    if (c < 36) {
+      var ramp = c > 4 ? ((c - 4) << 3) : 0;
+      var sw = PV_SMOOTH[256 - ramp];
+      var pc = sw * 32;
+      var pg = sw * 40;
+      var yb = (54 * br + 183 * bg + 19 * bb + 128) >> 8;
+      var kw = PV_SMOOTH[pvRamp(yb, 88, 144)];
+      s0 -= (sw * kw * 16384) >> 16;
+      s2 -= pc;
+      s3 -= pg;
+      s4 -= pc;
+      s5 -= pc;
+    }
+    var bestS = s0;
+    var best = 0;
+    if (s1 > bestS) { bestS = s1; best = 1; }
+    if (s2 > bestS) { bestS = s2; best = 2; }
+    if (s3 > bestS) { bestS = s3; best = 3; }
+    if (s4 > bestS) { bestS = s4; best = 4; }
+    if (s5 > bestS) { best = 5; }
+    return best;
+  }
+
+  function pvMatchLobe(lobe, r, g, b) {
+    var s1 = PV_COEF[1][0] * (r + g + b) - PV_NORM[1];
+    var s4 = PV_COEF[4][0] * r + PV_COEF[4][1] * g + PV_COEF[4][2] * b - PV_NORM[4];
+    if (lobe === 1) {
+      var s3 = PV_COEF[3][0] * r + PV_COEF[3][1] * g + PV_COEF[3][2] * b - PV_NORM[3];
+      var bestS = s1;
+      var best = 1;
+      if (s3 > bestS) { bestS = s3; best = 3; }
+      if (s4 > bestS) { best = 4; }
+      return best;
+    }
+    var s2 = PV_COEF[2][0] * r + PV_COEF[2][1] * g + PV_COEF[2][2] * b - PV_NORM[2];
+    var bestS2 = s1;
+    var best2 = 1;
+    if (s2 > bestS2) { bestS2 = s2; best2 = 2; }
+    if (s4 > bestS2) { best2 = 4; }
+    return best2;
+  }
+
+  function pvGrayWeight(r, g, b, c) {
+    if (c >= 16) return 0;
+    var l = (54 * r + 183 * g + 19 * b + 128) >> 8;
+    if (l <= 32 || l >= 240) return 0;
+    var wc = 256;
+    if (c > 6) {
+      wc = PV_SMOOTH[Math.floor(((16 - c) * 256) / 10)];
+    }
+    var wl = 256;
+    if (l < 80) wl = PV_SMOOTH[pvRamp(l, 32, 80)];
+    if (l > 208) {
+      wl = (wl * (256 - PV_SMOOTH[pvRamp(l, 208, 240)])) >> 8;
+    }
+    return (wc * wl) >> 8;
+  }
+
+  function pvMagentaWeight(mx, mn, c) {
+    var w = PV_SMOOTH[pvRamp(mx, 112, 160)];
+    w = (w * PV_SMOOTH[pvRamp(c, 32, 96)]) >> 8;
+    if (!w) return 0;
+    var bal = pvDivRcp(mn * 256 + (mx >> 1), mx);
+    w = (w * PV_SMOOTH[pvRamp(bal, 160, 215)]) >> 8;
+    return w;
+  }
+
+  // Lobes: 0 none, 1 cyan, 2 magenta. Scratch outputs match C++ reference args.
+  var pvMapTr = 0, pvMapTg = 0, pvMapTb = 0, pvMapGate = 0;
+  function pvMapLobe(br, bg, bb, mx, c) {
+    pvMapGate = 0;
+    if (mx <= 176 || c <= 96) return 0;
+    var lobe, dir, hi, lo;
+    var gblo = bg < bb ? bg : bb;
+    if (gblo > br) {
+      lobe = 1; lo = gblo; hi = bg > bb ? bg : bb; dir = lo - br;
+    } else {
+      var rblo = br < bb ? br : bb;
+      if (rblo > bg) {
+        lobe = 2; lo = rblo; hi = br > bb ? br : bb; dir = lo - bg;
+      } else {
+        return 0;
+      }
+    }
+    if (dir * 256 < c * 220) return 0;
+    if (lo * 256 < hi * 220) return 0;
+    var gate = PV_SMOOTH[pvRamp(c, 96, 208)];
+    gate = (gate * PV_SMOOTH[pvRamp(mx, 176, 232)]) >> 8;
+    if (!gate) return 0;
+    var u = pvDivRcp(dir * 256 + (c >> 1), c);
+    if (u > 256) u = 256;
+    gate = (gate * PV_SMOOTH[pvRamp(u, 220, 244)]) >> 8;
+    var bal = pvDivRcp(lo * 256 + (hi >> 1), hi);
+    if (bal > 256) bal = 256;
+    gate = (gate * PV_SMOOTH[pvRamp(bal, 220, 248)]) >> 8;
+    if (!gate) return 0;
+    if (lobe === 1) {
+      pvMapTr = (gate * PV_CY_FULL[0] + (256 - gate) * br + 128) >> 8;
+      pvMapTg = (gate * PV_CY_FULL[1] + (256 - gate) * bg + 128) >> 8;
+      pvMapTb = (gate * PV_CY_FULL[2] + (256 - gate) * bb + 128) >> 8;
+      return 1;
+    }
+    pvMapTr = (gate * PV_MG_FULL[0] + (256 - gate) * br + 128) >> 8;
+    pvMapTg = (gate * PV_MG_FULL[1] + (256 - gate) * bg + 128) >> 8;
+    pvMapTb = (gate * PV_MG_FULL[2] + (256 - gate) * bb + 128) >> 8;
+    pvMapGate = gate;
+    return 2;
+  }
+
+  var pvOutIdx = 0, pvOutE0 = 0, pvOutE1 = 0, pvOutE2 = 0;
+  function pvApply(br, bg, bb, qr, qg, qb) {
+    var mx = br > bg ? (br > bb ? br : bb) : (bg > bb ? bg : bb);
+    var mn = br < bg ? (br < bb ? br : bb) : (bg < bb ? bg : bb);
+    var c = mx - mn;
+    var lobe = pvMapLobe(br, bg, bb, mx, c);
+    var mgGate = pvMapGate;
+    var ar = br, ag = bg, ab = bb;
+    if (lobe) {
+      ar = pvMapTr; ag = pvMapTg; ab = pvMapTb;
+    } else if (c < 16) {
+      var gw = pvGrayWeight(br, bg, bb, c);
+      if (gw) {
+        ar = pvClamp(br + ((gw * 2) >> 8));
+        ag = pvClamp(bg + ((gw * -2) >> 8));
+        ab = pvClamp(bb + ((gw * 2) >> 8));
+      }
+    }
+    if (lobe !== 1 && br > bg && bb > bg) {
+      var mw = pvMagentaWeight(mx, br < bb ? br : bb, c);
+      if (lobe === 2) mw = (mw * (256 - mgGate)) >> 8;
+      if (mw) {
+        ar = pvClamp(ar - ((mw * 16) >> 8));
+        ab = pvClamp(ab + ((mw * 5) >> 8));
+        var keep = 256 - ((mw * 48) >> 8);
+        qr = (qr * keep) >> 8;
+        qg = (qg * keep) >> 8;
+        qb = (qb * keep) >> 8;
+      }
+    }
+    var r = pvClamp(ar + qr);
+    var g = pvClamp(ag + qg);
+    var b = pvClamp(ab + qb);
+    var best = lobe ? pvMatchLobe(lobe, r, g, b)
+                    : pvMatchQuality(r, g, b, c, br, bg, bb);
+    pvOutIdx = best;
+    pvOutE0 = r - PV_PAL8[best][0];
+    pvOutE1 = g - PV_PAL8[best][1];
+    pvOutE2 = b - PV_PAL8[best][2];
+  }
+
+  function pv61522Quantize565(pixels, width, height, mode) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) ||
+        width < 0 || height < 0) {
+      throw new Error("pv61522Quantize565: invalid dimensions");
+    }
+    if (mode !== "nearest" && mode !== "dither") {
+      throw new Error("pv61522Quantize565: unsupported mode " + mode);
+    }
+    var n = width * height;
+    if (n === 0) return new Uint8Array(0);
+    if (!pixels || pixels.length < n) {
+      throw new Error("pv61522Quantize565: pixels shorter than width*height");
+    }
+    var out = new Uint8Array(n);
+    var i, v, r5, g6, b5, br, bg, bb;
+
+    if (mode === "nearest") {
+      for (i = 0; i < n; ++i) {
+        v = pixels[i];
+        r5 = (v >> 11) & 31;
+        g6 = (v >> 5) & 63;
+        b5 = v & 31;
+        br = (r5 << 3) | (r5 >> 2);
+        bg = (g6 << 2) | (g6 >> 4);
+        bb = (b5 << 3) | (b5 >> 2);
+        out[i] = pvMatchOriginal(br, bg, bb);
+      }
+      return out;
+    }
+
+    var err = new Int16Array((width + 2) * 3);
+    for (var y = 0; y < height; ++y) {
+      var rowBase = y * width;
+      var reverse = (y & 1) !== 0;
+      var x = reverse ? width - 1 : 0;
+      var xstep = reverse ? -1 : 1;
+      var qidx = reverse ? 3 + (width - 1) * 3 : 3;
+      var qstep = reverse ? -3 : 3;
+      var h0 = 0, h1 = 0, h2 = 0;
+      var b0 = 0, b1 = 0, b2 = 0;
+      for (var step = 0; step < width; ++step, x += xstep, qidx += qstep) {
+        var u0 = err[qidx], u1 = err[qidx + 1], u2 = err[qidx + 2];
+        var aq = qidx + qstep;
+        var a0 = err[aq], a1 = err[aq + 1], a2 = err[aq + 2];
+        var qr = Math.trunc((7 * h0 + 3 * b0 + 5 * u0 + a0) / 16);
+        var qg = Math.trunc((7 * h1 + 3 * b1 + 5 * u1 + a1) / 16);
+        var qb = Math.trunc((7 * h2 + 3 * b2 + 5 * u2 + a2) / 16);
+        var pv = pixels[rowBase + x];
+        r5 = (pv >> 11) & 31;
+        g6 = (pv >> 5) & 63;
+        b5 = pv & 31;
+        br = (r5 << 3) | (r5 >> 2);
+        bg = (g6 << 2) | (g6 >> 4);
+        bb = (b5 << 3) | (b5 >> 2);
+        pvApply(br, bg, bb, qr, qg, qb);
+        out[rowBase + x] = PV_PAL_WIRE[pvOutIdx];
+        err[qidx] = pvOutE0; err[qidx + 1] = pvOutE1; err[qidx + 2] = pvOutE2;
+        b0 = u0; b1 = u1; b2 = u2;
+        h0 = pvOutE0; h1 = pvOutE1; h2 = pvOutE2;
+      }
+    }
+    return out;
+  }
+
+  root.pv61522Quantize565 = pv61522Quantize565;
+})(typeof globalThis !== "undefined" ? globalThis : this);
+</script>
+
+<script id="papercolor-preview-quantize">
+// PaperColor legacy EPD palette mixing and PV61522 wire preview quantization.
 const EPD_QUALITY_DITHER = 200;
 const EPD_STEP_VALUE = 129 * 127;
 const EPD_STEP_DIFF = Math.floor(EPD_STEP_VALUE / 3);
@@ -1585,8 +1978,702 @@ const EPD_PALETTE_ORIGINAL = [
   [67, 138, 28],
 ];
 let displayMode = "dither";
+// Wire code -> calibrated PV_PAL8 colour (non-sequential wire order):
+// 0 K, 1 W, 2 Y, 3 R, 5 B, 6 G.
+const PV61522_WIRE_RGBA = {
+  0: [24, 18, 25],
+  1: [255, 255, 255],
+  2: [255, 255, 45],
+  3: [159, 34, 25],
+  5: [18, 98, 197],
+  6: [81, 114, 83],
+};
+const PV61522_WORKER_TIMEOUT_MS = 30000;
+let pv61522Worker = null;
+let pv61522WorkerUrl = null;
+let pv61522WorkerBroken = false;
+let pv61522WorkerSeq = 0;
+let pv61522WorkerPending = new Map();
+function clampByte(value) {
+  if (value < 0) return 0;
+  if (value > 255) return 255;
+  return value;
+}
+
+function getEpdColorPair(r0, g0, b0, r1, g1, b1) {
+  let minDistance = Infinity;
+  let bestFirst = EPD_PALETTE[1];
+  let bestSecond = EPD_PALETTE[1];
+
+  const firstDiffs = EPD_PALETTE.map(color => {
+    const dr = r0 - color[0];
+    const dg = g0 - color[1];
+    const db = b0 - color[2];
+    return {
+      dr,
+      dg,
+      db,
+      indiv: dr * dr + dg * dg + db * db,
+    };
+  });
+
+  const secondDiffs = EPD_PALETTE.map(color => {
+    const dr = r1 - color[0];
+    const dg = g1 - color[1];
+    const db = b1 - color[2];
+    return {
+      dr,
+      dg,
+      db,
+      indiv: dr * dr + dg * dg + db * db,
+    };
+  });
+
+  for (let i = 0; i < EPD_PALETTE.length; i++) {
+    for (let j = 0; j < EPD_PALETTE.length; j++) {
+      const dr = firstDiffs[i].dr + secondDiffs[j].dr;
+      const dg = firstDiffs[i].dg + secondDiffs[j].dg;
+      const db = firstDiffs[i].db + secondDiffs[j].db;
+      const distance = (dr * dr + dg * dg + db * db) + firstDiffs[i].indiv + secondDiffs[j].indiv;
+      if (distance < minDistance) {
+        minDistance = distance;
+        bestFirst = EPD_PALETTE[i];
+        bestSecond = EPD_PALETTE[j];
+      }
+    }
+  }
+
+  return [bestFirst, bestSecond];
+}
+
+function quantizeToEpdPalette(imageData) {
+  const { data, width, height } = imageData;
+  for (let y = 0; y < height; y++) {
+    let biasBase = (y * EPD_Y_STEP) % EPD_STEP_VALUE;
+    let r0 = 0;
+    let g0 = 0;
+    let b0 = 0;
+    let prevIndex = -1;
+    for (let x = 0; x <= width; x++) {
+      let r = 128;
+      let g = 128;
+      let b = 128;
+      let currentIndex = -1;
+      if (x < width) {
+        currentIndex = (y * width + x) * 4;
+        r = data[currentIndex];
+        g = data[currentIndex + 1];
+        b = data[currentIndex + 2];
+      }
+
+      biasBase -= EPD_X_STEP;
+      if (biasBase < 0) biasBase += EPD_STEP_VALUE;
+
+      let biasR = biasBase;
+      let biasG = biasBase - EPD_STEP_DIFF;
+      if (biasG < 0) biasG += EPD_STEP_VALUE;
+      let biasB = biasG - EPD_STEP_DIFF;
+      if (biasB < 0) biasB += EPD_STEP_VALUE;
+
+      biasB = biasB * 2 - (EPD_STEP_VALUE - 1);
+      biasG = biasG * 2 - (EPD_STEP_VALUE - 1);
+      biasR = biasR * 2 - (EPD_STEP_VALUE - 1);
+
+      let bias = biasR + biasG + biasB;
+      bias = (bias * EPD_QUALITY_DITHER) >> 16;
+      biasR = (biasR * EPD_QUALITY_DITHER) >> 16;
+      biasG = (biasG * EPD_QUALITY_DITHER) >> 16;
+      biasB = (biasB * EPD_QUALITY_DITHER) >> 16;
+
+      r = clampByte(r + bias + biasR);
+      g = clampByte(g + bias + biasG);
+      b = clampByte(b + bias + biasB);
+
+      if (x & 1) {
+        const [prevColor, currentColor] = getEpdColorPair(r0, g0, b0, r, g, b);
+        if (prevIndex >= 0) {
+          data[prevIndex] = prevColor[0];
+          data[prevIndex + 1] = prevColor[1];
+          data[prevIndex + 2] = prevColor[2];
+          data[prevIndex + 3] = 255;
+        }
+        if (currentIndex >= 0) {
+          data[currentIndex] = currentColor[0];
+          data[currentIndex + 1] = currentColor[1];
+          data[currentIndex + 2] = currentColor[2];
+          data[currentIndex + 3] = 255;
+        }
+      } else {
+        r0 = r;
+        g0 = g;
+        b0 = b;
+        prevIndex = currentIndex;
+      }
+    }
+  }
+}
+
+function quantizeToEpdPaletteOriginal(imageData) {
+  const { data } = imageData;
+  const palette = EPD_PALETTE_ORIGINAL;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    let best = palette[0], bestDist = Infinity;
+    for (let j = 0; j < palette.length; j++) {
+      const c = palette[j];
+      const dist = (r - c[0]) ** 2 + (g - c[1]) ** 2 + (b - c[2]) ** 2;
+      if (dist < bestDist) { bestDist = dist; best = c; }
+    }
+    data[i] = best[0]; data[i + 1] = best[1]; data[i + 2] = best[2];
+    data[i + 3] = 255;
+  }
+}
+function getPv61522AlgorithmSource() {
+  const script = document.getElementById("pv61522-algorithm");
+  return script ? script.textContent : "";
+}
+
+function disposePv61522Worker() {
+  if (pv61522Worker) {
+    pv61522Worker.onmessage = null;
+    pv61522Worker.onerror = null;
+    try { pv61522Worker.terminate(); } catch (e) {}
+    pv61522Worker = null;
+  }
+  if (pv61522WorkerPending && pv61522WorkerPending.size) {
+    pv61522WorkerPending.forEach(pending => {
+      clearTimeout(pending.timer);
+      try { pending.reject(new Error("PV61522 worker disposed")); } catch (e) {}
+    });
+    pv61522WorkerPending.clear();
+  }
+  if (pv61522WorkerUrl) {
+    try {
+      if (typeof URL !== "undefined" && URL.revokeObjectURL) URL.revokeObjectURL(pv61522WorkerUrl);
+    } catch (e) {}
+    pv61522WorkerUrl = null;
+  }
+}
+
+function ensurePv61522Worker() {
+  if (pv61522WorkerBroken) return null;
+  if (pv61522Worker) return pv61522Worker;
+  if (typeof Worker === "undefined" || typeof Blob === "undefined" ||
+      typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+    pv61522WorkerBroken = true;
+    return null;
+  }
+  try {
+    const source = getPv61522AlgorithmSource();
+    if (!source) throw new Error("PV61522 algorithm script missing");
+    const harness = "\nself.onmessage=function(ev){var d=ev.data;try{var out=pv61522Quantize565(d.pixels,d.width,d.height,d.mode);self.postMessage({id:d.id,result:out},[out.buffer]);}catch(e){self.postMessage({id:d.id,error:String((e&&e.message)||e)});}};\n";
+    const blob = new Blob([source, harness], { type: "text/javascript" });
+    pv61522WorkerUrl = URL.createObjectURL(blob);
+    const worker = new Worker(pv61522WorkerUrl);
+    worker.onmessage = ev => {
+      const msg = ev && ev.data ? ev.data : {};
+      const pending = pv61522WorkerPending.get(msg.id);
+      if (!pending) return;
+      pv61522WorkerPending.delete(msg.id);
+      clearTimeout(pending.timer);
+      if (msg.error) {
+        pending.reject(new Error(String(msg.error)));
+      } else if (msg.result == null) {
+        pending.reject(new Error("PV61522 worker returned no result"));
+      } else if (msg.result instanceof Uint8Array) {
+        pending.resolve(msg.result);
+      } else {
+        try {
+          pending.resolve(new Uint8Array(msg.result));
+        } catch (e) {
+          pending.reject(e);
+        }
+      }
+    };
+    worker.onerror = ev => {
+      pv61522WorkerBroken = true;
+      const err = new Error((ev && ev.message) ? ev.message : "PV61522 worker error");
+      const pending = pv61522WorkerPending;
+      pv61522WorkerPending = new Map();
+      pending.forEach(item => {
+        clearTimeout(item.timer);
+        try { item.reject(err); } catch (e) {}
+      });
+      disposePv61522Worker();
+    };
+    pv61522Worker = worker;
+    return worker;
+  } catch (e) {
+    disposePv61522Worker();
+    pv61522WorkerBroken = true;
+    return null;
+  }
+}
+
+function pv61522QuantizeViaWorker(pixels, width, height, mode) {
+  const worker = ensurePv61522Worker();
+  if (!worker) return Promise.reject(new Error("PV61522 worker unavailable"));
+  return new Promise((resolve, reject) => {
+    const id = ++pv61522WorkerSeq;
+    const timer = setTimeout(() => {
+      if (!pv61522WorkerPending.has(id)) return;
+      pv61522WorkerPending.delete(id);
+      pv61522WorkerBroken = true;
+      disposePv61522Worker();
+      reject(new Error("PV61522 worker timeout"));
+    }, PV61522_WORKER_TIMEOUT_MS);
+    pv61522WorkerPending.set(id, { resolve, reject, timer });
+    try {
+      worker.postMessage({ id, pixels, width, height, mode });
+    } catch (e) {
+      clearTimeout(timer);
+      pv61522WorkerPending.delete(id);
+      pv61522WorkerBroken = true;
+      disposePv61522Worker();
+      reject(e);
+    }
+  });
+}
+
+function pv61522QuantizePreview(pixels, width, height, mode) {
+  return pv61522QuantizeViaWorker(pixels, width, height, mode).catch(() => {
+    pv61522WorkerBroken = true;
+    disposePv61522Worker();
+    return pv61522Quantize565(pixels, width, height, mode);
+  });
+}
+
+function imageDataToRgb565Pixels(imageData) {
+  const data = imageData.data;
+  const count = imageData.width * imageData.height;
+  const pixels = new Uint16Array(count);
+  for (let i = 0, j = 0; i < count; i++, j += 4) {
+    pixels[i] = ((data[j] & 0xf8) << 8) | ((data[j + 1] & 0xfc) << 3) | (data[j + 2] >> 3);
+  }
+  return pixels;
+}
+
+function writePv61522WireToImageData(wire, imageData) {
+  const count = imageData.width * imageData.height;
+  if (!wire || wire.length !== count) return false;
+  const data = imageData.data;
+  for (let i = 0, j = 0; i < count; i++, j += 4) {
+    const color = PV61522_WIRE_RGBA[wire[i]] || PV61522_WIRE_RGBA[0];
+    data[j] = color[0];
+    data[j + 1] = color[1];
+    data[j + 2] = color[2];
+    data[j + 3] = 255;
+  }
+  return true;
+}
+
+// Exact area-average spans. All coordinates are scaled by dstLen so overlap
+// weights are integers; each destination span sums to srcLen.
+function buildAreaSpans(srcLen, dstLen) {
+  const spans = new Array(dstLen);
+  for (let d = 0; d < dstLen; d++) {
+    const start = d * srcLen;
+    const end = start + srcLen;
+    const first = Math.floor(start / dstLen);
+    const last = Math.min(srcLen - 1, Math.floor((end - 1) / dstLen));
+    const weights = [];
+    for (let s = first; s <= last; s++) {
+      const lo = Math.max(start, s * dstLen);
+      const hi = Math.min(end, (s + 1) * dstLen);
+      if (hi > lo) weights.push(hi - lo);
+    }
+    spans[d] = { start: first, weights: weights };
+  }
+  return spans;
+}
+
+function getPv61522WireChannelTables() {
+  const r = new Uint8Array(256);
+  const g = new Uint8Array(256);
+  const b = new Uint8Array(256);
+  const base = PV61522_WIRE_RGBA[0];
+  for (let i = 0; i < 256; i++) {
+    r[i] = base[0];
+    g[i] = base[1];
+    b[i] = base[2];
+  }
+  Object.keys(PV61522_WIRE_RGBA).forEach(key => {
+    const idx = Number(key);
+    const c = PV61522_WIRE_RGBA[key];
+    if (idx >= 0 && idx < 256) {
+      r[idx] = c[0];
+      g[idx] = c[1];
+      b[idx] = c[2];
+    }
+  });
+  return { r: r, g: g, b: b };
+}
+
+function downsamplePv61522Wire(wire, srcWidth, srcHeight, dstWidth, dstHeight) {
+  const count = srcWidth * srcHeight;
+  if (!wire || wire.length !== count || !(dstWidth > 0) || !(dstHeight > 0)) return null;
+  const width = Math.round(dstWidth);
+  const height = Math.round(dstHeight);
+  if (!(width > 0) || !(height > 0)) return null;
+  const out = new Uint8ClampedArray(width * height * 4);
+  if (width === srcWidth && height === srcHeight) {
+    const same = { width: width, height: height, data: out };
+    writePv61522WireToImageData(wire, same);
+    return same;
+  }
+  const tables = getPv61522WireChannelTables();
+  if (width > srcWidth || height > srcHeight) {
+    for (let dy = 0, o = 0; dy < height; dy++) {
+      const sy = Math.min(srcHeight - 1, Math.floor((dy + 0.5) * srcHeight / height));
+      for (let dx = 0; dx < width; dx++, o += 4) {
+        const sx = Math.min(srcWidth - 1, Math.floor((dx + 0.5) * srcWidth / width));
+        const code = wire[sy * srcWidth + sx] & 255;
+        out[o] = tables.r[code];
+        out[o + 1] = tables.g[code];
+        out[o + 2] = tables.b[code];
+        out[o + 3] = 255;
+      }
+    }
+    return { width: width, height: height, data: out };
+  }
+  const xSpans = buildAreaSpans(srcWidth, width);
+  const ySpans = buildAreaSpans(srcHeight, height);
+  const denominator = srcWidth * srcHeight;
+  const accum = new Uint32Array(width * 3);
+  for (let dy = 0; dy < height; dy++) {
+    accum.fill(0);
+    const ySpan = ySpans[dy];
+    for (let yi = 0; yi < ySpan.weights.length; yi++) {
+      const sy = ySpan.start + yi;
+      const wy = ySpan.weights[yi];
+      const rowBase = sy * srcWidth;
+      for (let dx = 0; dx < width; dx++) {
+        const xSpan = xSpans[dx];
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        for (let xi = 0; xi < xSpan.weights.length; xi++) {
+          const code = wire[rowBase + xSpan.start + xi] & 255;
+          const w = xSpan.weights[xi];
+          sr += tables.r[code] * w;
+          sg += tables.g[code] * w;
+          sb += tables.b[code] * w;
+        }
+        const ai = dx * 3;
+        accum[ai] += sr * wy;
+        accum[ai + 1] += sg * wy;
+        accum[ai + 2] += sb * wy;
+      }
+    }
+    for (let dx = 0, o = dy * width * 4; dx < width; dx++, o += 4) {
+      const ai = dx * 3;
+      out[o] = Math.round(accum[ai] / denominator);
+      out[o + 1] = Math.round(accum[ai + 1] / denominator);
+      out[o + 2] = Math.round(accum[ai + 2] / denominator);
+      out[o + 3] = 255;
+    }
+  }
+  return { width: width, height: height, data: out };
+}
+</script>
+
+<script id="papercolor-preview-render">
+// Display-aware preview rendering, resize/DPR/visibility watchers and render scheduling.
 let previewInkRenderToken = 0;
 let previewInkRenderTimer = null;
+let previewInkLayoutKey = null;
+let previewInkRequestedLayoutKey = null;
+let previewDprMediaQuery = null;
+let previewDprMediaListener = null;
+let previewResizeObserver = null;
+let previewDisplayWatchersInstalled = false;
+function getPreviewMaxDisplayMetrics(nativeWidth, nativeHeight) {
+  const container = getPreviewContainer();
+  if (!container) return null;
+  if (typeof document !== "undefined" && document.hidden) return null;
+  const cssWidth = Number(container.clientWidth) || 0;
+  const cssHeight = Number(container.clientHeight) || 0;
+  if (!(cssWidth > 0) || !(cssHeight > 0)) return null;
+  const rawDpr = (typeof window !== "undefined" && Number(window.devicePixelRatio) > 0) ? Number(window.devicePixelRatio) : 1;
+  return {
+    cssWidth: cssWidth,
+    cssHeight: cssHeight,
+    dpr: rawDpr,
+    width: Math.max(1, Math.min(nativeWidth, Math.round(cssWidth * rawDpr))),
+    height: Math.max(1, Math.min(nativeHeight, Math.round(cssHeight * rawDpr))),
+    nativeWidth: nativeWidth,
+    nativeHeight: nativeHeight,
+  };
+}
+
+function getPreviewMaxLayoutKey(nativeWidth, nativeHeight) {
+  const size = (nativeWidth > 0 && nativeHeight > 0) ? [nativeWidth, nativeHeight] : getCanvasSize();
+  const metrics = getPreviewMaxDisplayMetrics(size[0], size[1]);
+  if (!metrics) return null;
+  return size[0] + "x" + size[1] + "->" + metrics.width + "x" + metrics.height + "@" + metrics.dpr + ":" + displayMode;
+}
+
+function clearPreviewInkCanvas() {
+  const overlay = getPreviewInkCanvas();
+  if (overlay) {
+    overlay.width = 0;
+    overlay.height = 0;
+    overlay.style.imageRendering = "";
+  }
+  previewInkLayoutKey = null;
+  previewInkRequestedLayoutKey = null;
+  setPreviewInkVisible(false);
+}
+
+function handlePreviewDisplayChange() {
+  if (!isPreviewConfigReady()) return;
+  if (typeof document !== "undefined" && document.hidden) {
+    previewInkRenderToken++;
+    clearPreviewInkCanvas();
+    return;
+  }
+  if (!hasCompositionImages()) return;
+  if (currentMode && currentMode !== "mode_1") return;
+  if (!isMaxDevice()) return;
+  const key = getPreviewMaxLayoutKey();
+  if (!key) {
+    previewInkRenderToken++;
+    clearPreviewInkCanvas();
+    return;
+  }
+  if (key === previewInkRequestedLayoutKey) return;
+  previewInkRequestedLayoutKey = key;
+  schedulePreviewInkRender();
+}
+
+function handlePreviewVisibilityChange() {
+  if (typeof document !== "undefined" && document.hidden) {
+    previewInkRenderToken++;
+    clearPreviewInkCanvas();
+    return;
+  }
+  if (!isPreviewConfigReady() || !hasCompositionImages()) return;
+  if (currentMode && currentMode !== "mode_1") return;
+  if (isMaxDevice()) {
+    const key = getPreviewMaxLayoutKey();
+    if (!key) return;
+    previewInkRequestedLayoutKey = key;
+    schedulePreviewInkRender(true);
+    return;
+  }
+  schedulePreviewInkRender(true);
+}
+
+function handlePreviewDprChange() {
+  watchPreviewDpr();
+  handlePreviewDisplayChange();
+}
+
+function watchPreviewDpr() {
+  if (previewDprMediaQuery && previewDprMediaListener) {
+    if (typeof previewDprMediaQuery.removeEventListener === "function") {
+      previewDprMediaQuery.removeEventListener("change", previewDprMediaListener);
+    } else if (typeof previewDprMediaQuery.removeListener === "function") {
+      previewDprMediaQuery.removeListener(previewDprMediaListener);
+    }
+  }
+  previewDprMediaQuery = null;
+  previewDprMediaListener = null;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  const dpr = Number(window.devicePixelRatio) > 0 ? Number(window.devicePixelRatio) : 1;
+  let mq = null;
+  try {
+    mq = window.matchMedia("(resolution: " + dpr + "dppx)");
+  } catch (e) {
+    mq = null;
+  }
+  if (!mq) return;
+  const listener = () => handlePreviewDprChange();
+  if (typeof mq.addEventListener === "function") mq.addEventListener("change", listener);
+  else if (typeof mq.addListener === "function") mq.addListener(listener);
+  previewDprMediaQuery = mq;
+  previewDprMediaListener = listener;
+}
+
+function watchPreviewDisplayChanges() {
+  if (previewDisplayWatchersInstalled) return;
+  previewDisplayWatchersInstalled = true;
+  watchPreviewDpr();
+  const container = getPreviewContainer();
+  if (typeof ResizeObserver !== "undefined" && container) {
+    previewResizeObserver = new ResizeObserver(() => handlePreviewDisplayChange());
+    previewResizeObserver.observe(container);
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", handlePreviewVisibilityChange);
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", handlePreviewDisplayChange);
+  }
+}
+
+function quantizeImageDataForMode(imageData) {
+  if (displayMode === "nearest") {
+    quantizeToEpdPaletteOriginal(imageData);
+  } else {
+    quantizeToEpdPalette(imageData);
+  }
+}
+
+function renderPreviewInkEffect() {
+  const token = ++previewInkRenderToken;
+  requestAnimationFrame(() => {
+    if (token !== previewInkRenderToken) return;
+    const overlay = getPreviewInkCanvas();
+    if (!overlay) return;
+    if (!isPreviewConfigReady()) {
+      clearPreviewInkCanvas();
+      updateModeConfigNotice();
+      return;
+    }
+    if (!hasCompositionImages()) {
+      clearPreviewInkCanvas();
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden) {
+      clearPreviewInkCanvas();
+      return;
+    }
+
+    const [cw, ch] = getCanvasSize();
+    let maxLayoutKey = null;
+    if (isMaxDevice()) {
+      const metrics = getPreviewMaxDisplayMetrics(cw, ch);
+      if (!metrics) {
+        clearPreviewInkCanvas();
+        return;
+      }
+      maxLayoutKey = cw + "x" + ch + "->" + metrics.width + "x" + metrics.height + "@" + metrics.dpr + ":" + displayMode;
+      previewInkRequestedLayoutKey = maxLayoutKey;
+    }
+
+    const source = exportToCanvas();
+    if (!source) {
+      if (isMaxDevice()) clearPreviewInkCanvas();
+      else setPreviewInkVisible(false);
+      return;
+    }
+
+    overlay.width = cw;
+    overlay.height = ch;
+    const ctx = overlay.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      if (isMaxDevice()) clearPreviewInkCanvas();
+      else setPreviewInkVisible(false);
+      return;
+    }
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillStyle = "#eef1f4";
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(source, 0, 0, cw, ch);
+    // Quantize at native logical resolution; the CSS-sized preview scales this canvas.
+    const imageData = ctx.getImageData(0, 0, cw, ch);
+    if (isMaxDevice()) {
+      const mode = displayMode;
+      const layoutKey = maxLayoutKey;
+      overlay.style.imageRendering = "auto";
+      setPreviewInkVisible(false);
+      const pixels = imageDataToRgb565Pixels(imageData);
+      pv61522QuantizePreview(pixels, cw, ch, mode).then(wire => {
+        if (token !== previewInkRenderToken) return;
+        if (!isPreviewConfigReady() || !isMaxDevice() || displayMode !== mode || !hasCompositionImages()) return;
+        if (typeof document !== "undefined" && document.hidden) return;
+        const currentKey = getPreviewMaxLayoutKey(cw, ch);
+        if (!currentKey) {
+          clearPreviewInkCanvas();
+          return;
+        }
+        if (currentKey !== layoutKey) {
+          previewInkRequestedLayoutKey = currentKey;
+          schedulePreviewInkRender(true);
+          return;
+        }
+        const currentMetrics = getPreviewMaxDisplayMetrics(cw, ch);
+        if (!currentMetrics) {
+          clearPreviewInkCanvas();
+          return;
+        }
+        const downsampled = downsamplePv61522Wire(wire, cw, ch, currentMetrics.width, currentMetrics.height);
+        if (!downsampled) return;
+        if (overlay.width !== downsampled.width) overlay.width = downsampled.width;
+        if (overlay.height !== downsampled.height) overlay.height = downsampled.height;
+        const outCtx = overlay.getContext("2d", { willReadFrequently: true }) || ctx;
+        let outImage = null;
+        if (outCtx && typeof outCtx.createImageData === "function") {
+          outImage = outCtx.createImageData(downsampled.width, downsampled.height);
+        } else if (typeof ImageData !== "undefined") {
+          outImage = new ImageData(downsampled.width, downsampled.height);
+        }
+        if (!outImage) return;
+        outImage.data.set(downsampled.data);
+        outCtx.putImageData(outImage, 0, 0);
+        overlay.style.imageRendering = "auto";
+        previewInkLayoutKey = layoutKey;
+        setPreviewInkVisible(true);
+      }).catch(() => {
+        if (token !== previewInkRenderToken) return;
+        clearPreviewInkCanvas();
+      });
+      return;
+    }
+    overlay.style.imageRendering = "";
+    previewInkLayoutKey = null;
+    previewInkRequestedLayoutKey = null;
+    quantizeImageDataForMode(imageData);
+    const data = imageData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] === 255 && data[i + 1] === 255 && data[i + 2] === 255) {
+        data[i] = 238;
+        data[i + 1] = 241;
+        data[i + 2] = 244;
+      }
+    }
+    ctx.putImageData(imageData, 0, 0);
+    setPreviewInkVisible(true);
+  });
+}
+
+function schedulePreviewInkRender(immediate) {
+  previewInkRenderToken++;
+  if (previewInkRenderTimer) {
+    clearTimeout(previewInkRenderTimer);
+    previewInkRenderTimer = null;
+  }
+  if (!isPreviewConfigReady()) {
+    clearPreviewInkCanvas();
+    updateModeConfigNotice();
+    return;
+  }
+  if (!hasCompositionImages()) {
+    clearPreviewInkCanvas();
+    return;
+  }
+  if (immediate) {
+    renderPreviewInkEffect();
+    return;
+  }
+  setPreviewInkVisible(false);
+  previewInkRenderTimer = setTimeout(() => {
+    previewInkRenderTimer = null;
+    renderPreviewInkEffect();
+  }, 100);
+}
+</script>
+
+<script>
+// ==================== Global State ====================
+let currentMode = null;
+let selectedWifiMode = null;
+let lockedWifiMode = null;
+let compositionImages = [];
+let selectedImageId = null;
+let nextCompositionImageId = 1;
+const PREVIEW_MAX_SCALE = 10;
 let pollingTimer = null;
 let modeList = [];
 let confirmCallback = null;
@@ -1701,6 +2788,7 @@ async function fetchDeviceReady() {
 async function refreshStatusBar() {
   try {
     const status = await apiCall("GET", "/api/wifi/status");
+    applyDeviceModelFromStatus(status);
     updateStatusBar(status);
     return status;
   } catch (e) {
@@ -1870,7 +2958,13 @@ function showModeConfig(modeId) {
   const panel = document.querySelector(`.mode-config[data-mode="${modeId}"]`);
   if (panel) panel.classList.remove("hidden");
   stopEzdataPolling();
-  if (modeId === "mode_1") { applyModeConfig(); loadModeConfig(); loadPhotoList(); loadStorage(); }
+  if (modeId === "mode_1") {
+    updateModeConfigNotice();
+    if (isPreviewConfigReady()) applyModeConfig();
+    loadModeConfig();
+    loadPhotoList();
+    loadStorage();
+  }
   if (modeId === "mode_2") { loadMode2Config(); startEzdataPolling(); }
 }
 
@@ -2013,10 +3107,10 @@ function sanitizeDeviceNameInput(value) {
 }
 
 function syncDeviceNameInput(input) {
-  if (!input) return "papercolor";
+  if (!input) return defaultDeviceName();
   const sanitized = sanitizeDeviceNameInput(input.value);
   if (input.value !== sanitized) input.value = sanitized;
-  return sanitized || "papercolor";
+  return sanitized || defaultDeviceName();
 }
 
 function bindDeviceNameInput(inputId) {
@@ -2027,7 +3121,7 @@ function bindDeviceNameInput(inputId) {
     syncDeviceNameInput(input);
   });
   input.addEventListener("blur", () => {
-    if (!input.value.trim()) input.value = "papercolor";
+    if (!input.value.trim()) input.value = defaultDeviceName();
     syncDeviceNameInput(input);
   });
 }
@@ -2041,10 +3135,15 @@ async function loadSetupConfig() {
 
   try {
     const status = await apiCall("GET", "/api/wifi/status");
+    applyDeviceModelFromStatus(status);
     if (typeof status.boot_sound === "boolean") {
       globalConfig.boot_sound = status.boot_sound;
     }
-    globalConfig.device_name = sanitizeDeviceNameInput(status.device_name || "papercolor") || "papercolor";
+    if (typeof status.prompt_sound === "boolean") {
+      globalConfig.prompt_sound = status.prompt_sound;
+    }
+    const fallbackName = defaultDeviceName();
+    globalConfig.device_name = sanitizeDeviceNameInput(status.device_name || fallbackName) || fallbackName;
     wifiOriginalSsid = status.ssid || "";
     if (ssidInput && wifiOriginalSsid) {
       ssidInput.value = wifiOriginalSsid;
@@ -2056,7 +3155,7 @@ async function loadSetupConfig() {
   } catch(e) {}
 
   bootSoundToggle.checked = !!globalConfig.boot_sound;
-  deviceNameInput.value = globalConfig.device_name || "papercolor";
+  deviceNameInput.value = globalConfig.device_name || defaultDeviceName();
   syncDeviceNameInput(deviceNameInput);
   bindWifiSsidInput();
 }
@@ -2073,7 +3172,6 @@ async function connectWiFi() {
   const ssid = document.getElementById("ssid-input").value.trim();
   const password = document.getElementById("pwd-input").value;
   const mode = lockedWifiMode || selectedWifiMode;
-  const deviceName = syncDeviceNameInput(document.getElementById("device-name-input"));
 
   if (!mode) { showToast("Please select a mode", "error"); return; }
 
@@ -2090,7 +3188,7 @@ async function connectWiFi() {
     btn.disabled = true;
     btn.textContent = "Entering...";
     try {
-      await apiCall("POST", "/api/wifi/config", { mode, boot_sound: !!globalConfig.boot_sound, device_name: deviceName });
+      await apiCall("POST", "/api/wifi/config", { mode });
       await startPolling({
         targetMode: mode,
         successMessage: "Ready! Redirecting...",
@@ -2112,7 +3210,7 @@ async function connectWiFi() {
   btn.textContent = "Connecting...";
 
   try {
-    await apiCall("POST", "/api/wifi/config", { ssid, password, mode, boot_sound: !!globalConfig.boot_sound, device_name: deviceName });
+    await apiCall("POST", "/api/wifi/config", { ssid, password, mode });
     await startPolling({
       targetMode: mode,
       successMessage: "Connected! Redirecting...",
@@ -2269,209 +3367,42 @@ function updateLayerZOrder() {
   });
 }
 
-function clampByte(value) {
-  if (value < 0) return 0;
-  if (value > 255) return 255;
-  return value;
+function isMaxDevice() {
+  const model = String(modeConfig.model || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return model === "PAPERCOLORMAX";
 }
 
-function getEpdColorPair(r0, g0, b0, r1, g1, b1) {
-  let minDistance = Infinity;
-  let bestFirst = EPD_PALETTE[1];
-  let bestSecond = EPD_PALETTE[1];
-
-  const firstDiffs = EPD_PALETTE.map(color => {
-    const dr = r0 - color[0];
-    const dg = g0 - color[1];
-    const db = b0 - color[2];
-    return {
-      dr,
-      dg,
-      db,
-      indiv: dr * dr + dg * dg + db * db,
-    };
-  });
-
-  const secondDiffs = EPD_PALETTE.map(color => {
-    const dr = r1 - color[0];
-    const dg = g1 - color[1];
-    const db = b1 - color[2];
-    return {
-      dr,
-      dg,
-      db,
-      indiv: dr * dr + dg * dg + db * db,
-    };
-  });
-
-  for (let i = 0; i < EPD_PALETTE.length; i++) {
-    for (let j = 0; j < EPD_PALETTE.length; j++) {
-      const dr = firstDiffs[i].dr + secondDiffs[j].dr;
-      const dg = firstDiffs[i].dg + secondDiffs[j].dg;
-      const db = firstDiffs[i].db + secondDiffs[j].db;
-      const distance = (dr * dr + dg * dg + db * db) + firstDiffs[i].indiv + secondDiffs[j].indiv;
-      if (distance < minDistance) {
-        minDistance = distance;
-        bestFirst = EPD_PALETTE[i];
-        bestSecond = EPD_PALETTE[j];
-      }
-    }
-  }
-
-  return [bestFirst, bestSecond];
+function getDisplayModeLabel(val) {
+  return val === "nearest" ? "Nearest" : "Dither";
 }
 
-function quantizeToEpdPalette(imageData) {
-  const { data, width, height } = imageData;
-  for (let y = 0; y < height; y++) {
-    let biasBase = (y * EPD_Y_STEP) % EPD_STEP_VALUE;
-    let r0 = 0;
-    let g0 = 0;
-    let b0 = 0;
-    let prevIndex = -1;
-    for (let x = 0; x <= width; x++) {
-      let r = 128;
-      let g = 128;
-      let b = 128;
-      let currentIndex = -1;
-      if (x < width) {
-        currentIndex = (y * width + x) * 4;
-        r = data[currentIndex];
-        g = data[currentIndex + 1];
-        b = data[currentIndex + 2];
-      }
-
-      biasBase -= EPD_X_STEP;
-      if (biasBase < 0) biasBase += EPD_STEP_VALUE;
-
-      let biasR = biasBase;
-      let biasG = biasBase - EPD_STEP_DIFF;
-      if (biasG < 0) biasG += EPD_STEP_VALUE;
-      let biasB = biasG - EPD_STEP_DIFF;
-      if (biasB < 0) biasB += EPD_STEP_VALUE;
-
-      biasB = biasB * 2 - (EPD_STEP_VALUE - 1);
-      biasG = biasG * 2 - (EPD_STEP_VALUE - 1);
-      biasR = biasR * 2 - (EPD_STEP_VALUE - 1);
-
-      let bias = biasR + biasG + biasB;
-      bias = (bias * EPD_QUALITY_DITHER) >> 16;
-      biasR = (biasR * EPD_QUALITY_DITHER) >> 16;
-      biasG = (biasG * EPD_QUALITY_DITHER) >> 16;
-      biasB = (biasB * EPD_QUALITY_DITHER) >> 16;
-
-      r = clampByte(r + bias + biasR);
-      g = clampByte(g + bias + biasG);
-      b = clampByte(b + bias + biasB);
-
-      if (x & 1) {
-        const [prevColor, currentColor] = getEpdColorPair(r0, g0, b0, r, g, b);
-        if (prevIndex >= 0) {
-          data[prevIndex] = prevColor[0];
-          data[prevIndex + 1] = prevColor[1];
-          data[prevIndex + 2] = prevColor[2];
-          data[prevIndex + 3] = 255;
-        }
-        if (currentIndex >= 0) {
-          data[currentIndex] = currentColor[0];
-          data[currentIndex + 1] = currentColor[1];
-          data[currentIndex + 2] = currentColor[2];
-          data[currentIndex + 3] = 255;
-        }
-      } else {
-        r0 = r;
-        g0 = g;
-        b0 = b;
-        prevIndex = currentIndex;
-      }
-    }
-  }
+function normalizeDisplayModeForModel() {
+  const next = displayMode === "nearest" ? "nearest" : "dither";
+  const changed = next !== displayMode;
+  displayMode = next;
+  return changed;
 }
 
-function quantizeToEpdPaletteOriginal(imageData) {
-  const { data } = imageData;
-  const palette = EPD_PALETTE_ORIGINAL;
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i], g = data[i + 1], b = data[i + 2];
-    let best = palette[0], bestDist = Infinity;
-    for (let j = 0; j < palette.length; j++) {
-      const c = palette[j];
-      const dist = (r - c[0]) ** 2 + (g - c[1]) ** 2 + (b - c[2]) ** 2;
-      if (dist < bestDist) { bestDist = dist; best = c; }
-    }
-    data[i] = best[0]; data[i + 1] = best[1]; data[i + 2] = best[2];
-    data[i + 3] = 255;
-  }
-}
-
-function renderPreviewInkEffect() {
-  const token = ++previewInkRenderToken;
-  requestAnimationFrame(() => {
-    if (token !== previewInkRenderToken) return;
-    const overlay = getPreviewInkCanvas();
-    if (!overlay) return;
-    if (!hasCompositionImages()) {
-      overlay.width = 0;
-      overlay.height = 0;
-      setPreviewInkVisible(false);
-      return;
-    }
-
-    const source = exportToCanvas();
-    if (!source) {
-      setPreviewInkVisible(false);
-      return;
-    }
-
-    const [cw, ch] = getCanvasSize();
-    overlay.width = cw;
-    overlay.height = ch;
-    const ctx = overlay.getContext("2d", { willReadFrequently: true });
-    if (!ctx) {
-      setPreviewInkVisible(false);
-      return;
-    }
-    ctx.clearRect(0, 0, cw, ch);
-    ctx.fillStyle = "#eef1f4";
-    ctx.fillRect(0, 0, cw, ch);
-    ctx.drawImage(source, 0, 0, cw, ch);
-    const imageData = ctx.getImageData(0, 0, cw, ch);
-    if (displayMode === "nearest") {
-      quantizeToEpdPaletteOriginal(imageData);
-    } else {
-      quantizeToEpdPalette(imageData);
-    }
-    const data = imageData.data;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i] === 255 && data[i + 1] === 255 && data[i + 2] === 255) {
-        data[i] = 238;
-        data[i + 1] = 241;
-        data[i + 2] = 244;
-      }
-    }
-    ctx.putImageData(imageData, 0, 0);
-    setPreviewInkVisible(true);
+function syncDisplayModeUI() {
+  const label = document.getElementById("display-mode-label");
+  if (label) label.textContent = getDisplayModeLabel(displayMode);
+  const opts = document.querySelectorAll("#display-mode-menu .display-mode-option");
+  opts.forEach(o => {
+    const val = o.dataset ? o.dataset.val : null;
+    o.classList.toggle("hidden", false);
+    o.classList.toggle("selected", val === displayMode);
   });
 }
 
-function schedulePreviewInkRender(immediate) {
-  if (previewInkRenderTimer) {
-    clearTimeout(previewInkRenderTimer);
-    previewInkRenderTimer = null;
+function defaultDeviceName() {
+  return isMaxDevice() ? "papercolor-max" : "papercolor";
+}
+
+function applyDeviceModelFromStatus(status) {
+  if (status && typeof status.model === "string" && status.model.trim()) {
+    modeConfig.model = status.model;
+    applyModelIdentity();
   }
-  if (!hasCompositionImages()) {
-    setPreviewInkVisible(false);
-    return;
-  }
-  if (immediate) {
-    renderPreviewInkEffect();
-    return;
-  }
-  setPreviewInkVisible(false);
-  previewInkRenderTimer = setTimeout(() => {
-    previewInkRenderTimer = null;
-    renderPreviewInkEffect();
-  }, 100);
 }
 
 function applyTransform(layer) {
@@ -2598,56 +3529,221 @@ function createPreviewLayer(src, naturalWidth, naturalHeight) {
 
 // ==================== Settings ====================
 let modeConfig = {
-  orientation: "landscape",
+  orientation: "portrait",
+  rotation: 1,
   auto_slideshow: false,
   low_power_mode: false,
   interval_minutes: 60,
+  model: "",
+  display: null,
+  limits: null,
 };
 
 let globalConfig = {
   boot_sound: false,
-  device_name: "papercolor",
+  prompt_sound: true,
+  device_name: "",
 };
 
+let modeConfigLoaded = false;
+let modeConfigLoadState = "idle";
+let modeConfigLoadError = "";
+let modeConfigLoadPromise = null;
+let modeConfigRequestSeq = 0;
+
+function normalizeRotationValue(value, orientation) {
+  const n = Number(value);
+  if (Number.isInteger(n)) return ((n % 4) + 4) % 4;
+  return orientation === "portrait" ? 1 : 0;
+}
+
+function getModeRotation() {
+  return normalizeRotationValue(modeConfig.rotation, modeConfig.orientation);
+}
+
 function getCanvasSize() {
-  return modeConfig.orientation === "portrait" ? [400, 600] : [600, 400];
+  const rotation = getModeRotation();
+  const orientation = (rotation & 1) ? "portrait" : "landscape";
+  const display = modeConfig.display && modeConfig.display[orientation];
+  const width = display && Number(display.width);
+  const height = display && Number(display.height);
+  if (width > 0 && height > 0) {
+    return [width, height];
+  }
+  return orientation === "portrait" ? [400, 600] : [600, 400];
+}
+
+function applyModelIdentity() {
+  const isMax = isMaxDevice();
+  normalizeDisplayModeForModel();
+  syncDisplayModeUI();
+  document.title = isMax ? "PaperColor Max - Config Panel" : "PaperColor - Config Panel";
+  const logoPaper = document.querySelector(".app-header .logo-paper");
+  const logoColor = document.querySelector(".app-header .logo-color");
+  if (logoPaper) logoPaper.textContent = isMax ? "PAPERCOLOR" : "PAPER";
+  if (logoColor) {
+    logoColor.innerHTML = isMax
+      ? '<span class="c1">M</span><span class="c2">A</span><span class="c3">X</span>'
+      : '<span class="c1">C</span><span class="c2">O</span><span class="c3">L</span><span class="c4">O</span><span class="c5">R</span>';
+  }
+  const defaultName = defaultDeviceName();
+  document.querySelectorAll("#device-name-input, #settings-device-name-input").forEach(el => {
+    el.placeholder = defaultName;
+  });
+  const promptGroup = document.getElementById("settings-prompt-sound-group");
+  if (promptGroup) promptGroup.classList.toggle("hidden", !isMax);
+  const helpBtn = document.getElementById("prompt-sound-help-btn");
+  if (helpBtn) helpBtn.classList.toggle("hidden", !isMax);
+  const helpTip = document.getElementById("prompt-sound-help-tip");
+  if (helpTip && !isMax) helpTip.classList.add("hidden");
+  document.querySelectorAll("#orient-seg button").forEach(b => {
+    const r = Number(b.dataset.rotation);
+    if (r >= 2) b.classList.toggle("hidden", !isMax);
+  });
+}
+
+function updateDisplaySizeLabels() {
+  const display = modeConfig.display;
+  if (!display) return;
+  document.querySelectorAll("#orient-seg button").forEach(btn => {
+    const r = Number(btn.dataset.rotation);
+    const key = (r & 1) ? "portrait" : "landscape";
+    const size = display[key];
+    const width = size && Number(size.width);
+    const height = size && Number(size.height);
+    if (!(width > 0) || !(height > 0)) return;
+    const meta = btn.querySelector(".seg-meta");
+    if (meta) meta.textContent = `${r * 90}° · ${width}×${height}`;
+  });
+}
+
+function isPreviewConfigReady() {
+  return modeConfigLoaded && modeConfigLoadState === "ready";
+}
+
+function updateModeConfigNotice() {
+  const panel = document.getElementById("mode-1-config");
+  const notice = document.getElementById("preview-config-notice");
+  const text = document.getElementById("preview-config-notice-text");
+  const retry = document.getElementById("preview-config-retry");
+  const ready = isPreviewConfigReady();
+  if (panel) panel.classList.toggle("preview-config-pending", !ready);
+  if (notice) {
+    notice.classList.toggle("hidden", ready);
+    notice.classList.toggle("error", !ready && modeConfigLoadState === "error");
+  }
+  if (text) {
+    if (modeConfigLoadState === "error") {
+      text.textContent = "Failed to load device configuration" + (modeConfigLoadError ? ": " + modeConfigLoadError : "") + ". Check the connection and retry.";
+    } else {
+      text.textContent = "Loading device configuration...";
+    }
+  }
+  if (retry) {
+    const showRetry = !ready && modeConfigLoadState === "error";
+    retry.classList.toggle("hidden", !showRetry);
+    retry.disabled = modeConfigLoadState === "loading";
+  }
 }
 
 async function loadModeConfig() {
+  if (modeConfigLoadPromise) return modeConfigLoadPromise;
+  const hadConfig = modeConfigLoaded;
+  if (!hadConfig) {
+    modeConfigLoadState = "loading";
+    modeConfigLoadError = "";
+    updateModeConfigNotice();
+  }
+  const requestSeq = ++modeConfigRequestSeq;
+  const requestPromise = (async () => {
+    try {
+      const data = await apiCall("GET", "/api/mode/mode_1/config");
+      if (requestSeq !== modeConfigRequestSeq) return null;
+      modeConfig = {
+        ...modeConfig,
+        ...data,
+        rotation: normalizeRotationValue(data.rotation, data.orientation),
+        orientation: (normalizeRotationValue(data.rotation, data.orientation) & 1) ? "portrait" : "landscape",
+        low_power_mode: !!data.low_power_mode,
+      };
+      modeConfigLoaded = true;
+      modeConfigLoadState = "ready";
+      modeConfigLoadError = "";
+      updateModeConfigNotice();
+      applyModeConfig();
+      return data;
+    } catch (e) {
+      if (requestSeq !== modeConfigRequestSeq) return null;
+      const message = (e && e.message) ? String(e.message) : "request failed";
+      if (hadConfig) {
+        modeConfigLoadState = "ready";
+        showToast("Failed to refresh device configuration: " + message, "error");
+        return null;
+      }
+      modeConfigLoaded = false;
+      modeConfigLoadState = "error";
+      modeConfigLoadError = message;
+      updateModeConfigNotice();
+      return null;
+    }
+  })();
+  modeConfigLoadPromise = requestPromise;
   try {
-    const data = await apiCall("GET", "/api/mode/mode_1/config");
-    modeConfig = {
-      ...modeConfig,
-      ...data,
-      low_power_mode: !!data.low_power_mode,
-    };
-    applyModeConfig();
-  } catch(e) {}
+    return await requestPromise;
+  } finally {
+    if (modeConfigLoadPromise === requestPromise) modeConfigLoadPromise = null;
+  }
+}
+
+function retryLoadModeConfig() {
+  if (modeConfigLoadState === "loading") return modeConfigLoadPromise;
+  modeConfigLoadError = "";
+  modeConfigLoadState = "loading";
+  updateModeConfigNotice();
+  return loadModeConfig();
 }
 
 function applyModeConfig() {
+  if (!isPreviewConfigReady()) {
+    updateModeConfigNotice();
+    return;
+  }
   const container = document.getElementById("preview-container");
   const frame = document.getElementById("device-frame");
   const label = document.getElementById("orientation-label");
   const [w, h] = getCanvasSize();
-  const isPortrait = modeConfig.orientation === "portrait";
+  const isMax = isMaxDevice();
+  const rotation = isMax ? getModeRotation() : (getModeRotation() & 1);
+  modeConfig.rotation = rotation;
+  modeConfig.orientation = (rotation & 1) ? "portrait" : "landscape";
+  const isPortrait = (rotation & 1) !== 0;
+  if (container) container.classList.toggle("rot-180", rotation >= 2);
+  document.querySelectorAll("#orient-seg button").forEach(b => {
+    const r = Number(b.dataset.rotation);
+    if (r >= 2) b.classList.toggle("hidden", !isMax);
+  });
+  updateOrientSeg(rotation);
   const shellWidth = isPortrait ? 430 : 760;
+  // Max 3:4 canvas: keep other bezels and canvas size; halve the 20.15-unit chin to 10.075
+  // (outer long edge 101.3 -> 91.225). Landscape uses the rotated edge (left).
+  const maxLongEdge = 91.225;
+  const maxChin = 10.075;
   const frameConfig = isPortrait
     ? {
         deviceWidth: 68.3,
-        deviceHeight: 101.3,
+        deviceHeight: isMax ? maxLongEdge : 101.3,
         top: 5.95,
         right: 5.95,
-        bottom: 10.75,
+        bottom: isMax ? maxChin : 10.75,
         left: 5.95,
       }
     : {
-        deviceWidth: 101.3,
+        deviceWidth: isMax ? maxLongEdge : 101.3,
         deviceHeight: 68.3,
         top: 5.95,
         right: 5.95,
-        bottom: 10.75,
-        left: 10.75,
+        bottom: isMax ? 5.95 : 10.75,
+        left: isMax ? maxChin : 10.75,
       };
 
   frame.style.setProperty("--device-width", String(frameConfig.deviceWidth));
@@ -2662,6 +3758,8 @@ function applyModeConfig() {
   container.style.width = "";
   container.style.height = "";
   label.textContent = w + "×" + h;
+  applyModelIdentity();
+  updateDisplaySizeLabels();
 
   requestAnimationFrame(() => {
     rerenderCompositionLayout(false);
@@ -2673,8 +3771,10 @@ let settingsOriginalSsid = "";
 
 function showSettings() {
   const m = document.getElementById("settings-modal");
+  promptSoundHelpClose(true);
+  applyModelIdentity();
   // Pre-fill Display
-  updateOrientSeg(modeConfig.orientation);
+  updateOrientSeg(getModeRotation());
   document.getElementById("auto-toggle").checked = modeConfig.auto_slideshow;
   document.getElementById("low-power-toggle").checked = !!modeConfig.low_power_mode;
   document.getElementById("interval-input").value = modeConfig.interval_minutes;
@@ -2700,6 +3800,7 @@ function showSettings() {
 async function loadSettingsDeviceInfo() {
   try {
     const status = await apiCall("GET", "/api/wifi/status");
+    applyDeviceModelFromStatus(status);
     settingsOriginalSsid = status.ssid || "";
     const ssidInput = document.getElementById("settings-ssid-input");
     const pwdInput = document.getElementById("settings-pwd-input");
@@ -2707,35 +3808,49 @@ async function loadSettingsDeviceInfo() {
     if (pwdInput) { pwdInput.value = ""; pwdInput.type = "password"; pwdInput.placeholder = settingsOriginalSsid ? "(unchanged)" : "Wi-Fi password"; }
     const toggleBtn = document.getElementById("settings-toggle-pwd");
     if (toggleBtn) toggleBtn.innerHTML = ICON_EYE_CLOSED;
+    const fallbackName = defaultDeviceName();
     const dnInput = document.getElementById("settings-device-name-input");
-    if (dnInput) dnInput.value = sanitizeDeviceNameInput(status.device_name || "papercolor") || "papercolor";
+    if (dnInput) dnInput.value = sanitizeDeviceNameInput(status.device_name || globalConfig.device_name || fallbackName) || fallbackName;
     const bsToggle = document.getElementById("settings-boot-sound-toggle");
-    if (bsToggle) bsToggle.checked = !!status.boot_sound;
+    if (bsToggle) bsToggle.checked = typeof status.boot_sound === "boolean" ? status.boot_sound : !!globalConfig.boot_sound;
+    const psToggle = document.getElementById("settings-prompt-sound-toggle");
+    if (psToggle) psToggle.checked = isMaxDevice() && (typeof status.prompt_sound === "boolean" ? status.prompt_sound : globalConfig.prompt_sound !== false);
   } catch(e) {
     settingsOriginalSsid = "";
+    const fallbackName = defaultDeviceName();
     const dnInput = document.getElementById("settings-device-name-input");
-    if (dnInput) dnInput.value = globalConfig.device_name || "papercolor";
+    if (dnInput) dnInput.value = globalConfig.device_name || fallbackName;
     const bsToggle = document.getElementById("settings-boot-sound-toggle");
     if (bsToggle) bsToggle.checked = !!globalConfig.boot_sound;
+    const psToggle = document.getElementById("settings-prompt-sound-toggle");
+    if (psToggle) psToggle.checked = isMaxDevice() && globalConfig.prompt_sound !== false;
   }
 }
 
 function hideSettings(e) {
   if (e && e.target !== document.getElementById("settings-modal")) return;
+  promptSoundHelpClose(true);
   document.getElementById("settings-modal").classList.add("hidden");
   document.body.style.overflow = "";
 }
 
 // ---------- Display: instant save ----------
+function selectRotation(val) {
+  const rotation = normalizeRotationValue(val, modeConfig.orientation);
+  modeConfig.rotation = rotation;
+  modeConfig.orientation = (rotation & 1) ? "portrait" : "landscape";
+  updateOrientSeg(rotation);
+  saveDisplaySetting({ rotation: rotation });
+}
+
 function selectOrient(val) {
-  modeConfig.orientation = val;
-  updateOrientSeg(val);
-  saveDisplaySetting({ orientation: val });
+  selectRotation(val === "portrait" ? 1 : 0);
 }
 
 function updateOrientSeg(val) {
+  const rotation = normalizeRotationValue(val, typeof val === "string" ? val : modeConfig.orientation);
   document.querySelectorAll("#orient-seg button").forEach(b => {
-    b.classList.toggle("active", b.dataset.val === val);
+    b.classList.toggle("active", Number(b.dataset.rotation) === rotation);
   });
 }
 
@@ -2753,9 +3868,12 @@ function onLowPowerToggle() {
 }
 
 function onIntervalChange() {
-  const ival = parseInt(document.getElementById("interval-input").value) || 60;
-  modeConfig.interval_minutes = Math.max(1, ival);
-  saveDisplaySetting({ interval_minutes: modeConfig.interval_minutes });
+  const input = document.getElementById("interval-input");
+  const parsed = parseInt(input.value, 10);
+  const ival = Number.isFinite(parsed) ? Math.min(1440, Math.max(1, parsed)) : 60;
+  modeConfig.interval_minutes = ival;
+  input.value = ival;
+  saveDisplaySetting({ interval_minutes: ival });
 }
 
 async function saveDisplaySetting(patch) {
@@ -2765,9 +3883,16 @@ async function saveDisplaySetting(patch) {
     if (data && typeof data === "object") {
       const nextModeConfig = {};
       if ("orientation" in data) nextModeConfig.orientation = data.orientation;
+      if ("rotation" in data) {
+        nextModeConfig.rotation = normalizeRotationValue(data.rotation, data.orientation);
+        nextModeConfig.orientation = (nextModeConfig.rotation & 1) ? "portrait" : "landscape";
+      }
       if ("auto_slideshow" in data) nextModeConfig.auto_slideshow = data.auto_slideshow;
       if ("interval_minutes" in data) nextModeConfig.interval_minutes = data.interval_minutes;
       if ("low_power_mode" in data) nextModeConfig.low_power_mode = data.low_power_mode;
+      if ("model" in data) nextModeConfig.model = data.model;
+      if ("display" in data) nextModeConfig.display = data.display;
+      if ("limits" in data) nextModeConfig.limits = data.limits;
       Object.assign(modeConfig, nextModeConfig);
     }
     applyModeConfig();
@@ -2780,9 +3905,16 @@ async function saveDisplaySetting(patch) {
 function onSettingsDeviceNameChange() {
   const input = document.getElementById("settings-device-name-input");
   const name = syncDeviceNameInput(input);
+  if (input) input.value = name;
   globalConfig.device_name = name;
   apiCall("POST", "/api/wifi/config", { device_name: name })
-    .then(() => showToast("Saved", "success"))
+    .then(data => {
+      if (data && typeof data === "object" && typeof data.device_name === "string" && data.device_name) {
+        globalConfig.device_name = data.device_name;
+        if (input) input.value = data.device_name;
+      }
+      showToast("Saved", "success");
+    })
     .catch(e => showToast(e.message, "error"));
 }
 
@@ -2790,6 +3922,19 @@ function onSettingsBootSoundChange() {
   const on = document.getElementById("settings-boot-sound-toggle").checked;
   globalConfig.boot_sound = on;
   apiCall("POST", "/api/wifi/config", { boot_sound: on })
+    .then(() => showToast("Saved", "success"))
+    .catch(e => showToast(e.message, "error"));
+}
+
+function onSettingsPromptSoundChange() {
+  const psToggle = document.getElementById("settings-prompt-sound-toggle");
+  if (!isMaxDevice()) {
+    if (psToggle) psToggle.checked = false;
+    return;
+  }
+  const on = psToggle.checked;
+  globalConfig.prompt_sound = on;
+  apiCall("POST", "/api/wifi/config", { prompt_sound: on })
     .then(() => showToast("Saved", "success"))
     .catch(e => showToast(e.message, "error"));
 }
@@ -3172,11 +4317,12 @@ function resetTransform() {
 }
 
 function resetDisplayModeToDither() {
-  if (displayMode === "dither") return;
+  if (displayMode === "dither") {
+    syncDisplayModeUI();
+    return;
+  }
   displayMode = "dither";
-  document.getElementById("display-mode-label").textContent = "Dither";
-  const opts = document.querySelectorAll("#display-mode-menu .display-mode-option");
-  opts.forEach(o => o.classList.toggle("selected", o.dataset.val === "dither"));
+  syncDisplayModeUI();
 }
 
 function toggleDisplayModeDropdown() {
@@ -3188,10 +4334,8 @@ function toggleDisplayModeDropdown() {
 }
 
 function selectDisplayMode(val) {
-  displayMode = val;
-  document.getElementById("display-mode-label").textContent = val === "dither" ? "Dither" : "Nearest";
-  const opts = document.querySelectorAll("#display-mode-menu .display-mode-option");
-  opts.forEach(o => o.classList.toggle("selected", o.dataset.val === val));
+  displayMode = val === "nearest" ? "nearest" : "dither";
+  syncDisplayModeUI();
   document.getElementById("display-mode-menu").classList.add("hidden");
   document.getElementById("display-mode-wrap").classList.remove("open");
   schedulePreviewInkRender(true);
@@ -3207,6 +4351,10 @@ document.addEventListener("click", function(e) {
 
 // --- Canvas Export ---
 function exportToCanvas() {
+  if (!isPreviewConfigReady()) {
+    updateModeConfigNotice();
+    return null;
+  }
   if (!hasCompositionImages()) return null;
 
   const [cw, ch] = getCanvasSize();
@@ -3245,29 +4393,29 @@ function exportToCanvas() {
   return canvas;
 }
 
-function exportPreviewInkCanvas() {
-  const source = exportToCanvas();
-  if (!source) return null;
-  const [cw, ch] = getCanvasSize();
-  const canvas = document.createElement("canvas");
-  canvas.width = cw;
-  canvas.height = ch;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return null;
-  ctx.drawImage(source, 0, 0, cw, ch);
-  const imageData = ctx.getImageData(0, 0, cw, ch);
-  quantizeToEpdPalette(imageData);
-  ctx.putImageData(imageData, 0, 0);
-  return canvas;
+function isUploadTooLarge(blob) {
+  const maxBytes = modeConfig.limits && Number(modeConfig.limits.upload_max_bytes);
+  if (maxBytes > 0 && blob.size > maxBytes) {
+    const mb = (maxBytes / (1024 * 1024)).toFixed(maxBytes % (1024 * 1024) === 0 ? 0 : 1);
+    showToast(`Image too large (max ${mb} MB)`, "error");
+    return true;
+  }
+  return false;
 }
 
 async function uploadOnly() {
+  if (!isPreviewConfigReady()) {
+    updateModeConfigNotice();
+    showToast(modeConfigLoadState === "error" ? "Device configuration failed to load. Please retry." : "Loading device configuration...", "error");
+    return;
+  }
   const canvas = exportToCanvas();
   if (!canvas) { showToast("Please select an image first", "error"); return; }
   try {
     const blob = await new Promise((resolve, reject) => {
       canvas.toBlob(b => { if (b) resolve(b); else reject(new Error("Export failed")); }, "image/png");
     });
+    if (isUploadTooLarge(blob)) return;
     const storage = await loadStorage();
     if (storage && storage.free < blob.size) {
       showToast("Storage full, please delete some photos", "error");
@@ -3294,6 +4442,11 @@ async function uploadOnly() {
 }
 
 async function uploadWithDisplay() {
+  if (!isPreviewConfigReady()) {
+    updateModeConfigNotice();
+    showToast(modeConfigLoadState === "error" ? "Device configuration failed to load. Please retry." : "Loading device configuration...", "error");
+    return;
+  }
   const canvas = exportToCanvas();
   if (!canvas) { showToast("Please select an image first", "error"); return; }
 
@@ -3301,6 +4454,7 @@ async function uploadWithDisplay() {
     const blob = await new Promise((resolve, reject) => {
       canvas.toBlob(b => { if (b) resolve(b); else reject(new Error("Export failed")); }, "image/png");
     });
+    if (isUploadTooLarge(blob)) return;
 
     const storage = await loadStorage();
     if (storage && storage.free < blob.size) {
@@ -3481,11 +4635,40 @@ async function updateBattery() {
   } catch(e) {}
 }
 
+let lastDeviceError = "";
+async function pollDeviceStatus() {
+  try {
+    const data = await apiCall("GET", "/api/device/status");
+    const el = document.getElementById("device-status-text");
+    if (el) {
+      if (data.refreshing) el.textContent = "Refreshing...";
+      else if (data.error) el.textContent = "Error: " + data.error;
+      else if (data.event === "refresh_complete") el.textContent = "Refresh complete";
+      else el.textContent = "";
+    }
+    if (data.error && data.error !== lastDeviceError) showToast(data.error, "error");
+    if (!data.error && lastDeviceError) lastDeviceError = "";
+    else lastDeviceError = data.error || "";
+  } catch(e) {}
+}
+
 // ==================== EzData (Mode 2) ====================
 const EZDATA_WEB_URL = "https://EzData-PaperColor.m5stack.com/__TOKEN__/login";
-const EZDATA_BIND_URL = "https://ezdata-apparea.oss-cn-shenzhen.aliyuncs.com/app/bindingDevice?id=__TOKEN__&deviceType=papercolor";
+const EZDATA_MAX_WEB_URL = "https://ezdata-papercolor.m5stack.com/__TOKEN__/login?deviceType=papercolor-max";
+function getEzdataDeviceType() {
+  return isMaxDevice() ? "papercolor-max" : "papercolor";
+}
+const EZDATA_BIND_URL = "https://ezdata-apparea.oss-cn-shenzhen.aliyuncs.com/app/bindingDevice?id=__TOKEN__&deviceType=__DEVICE_TYPE__";
 let EZDATA_FORCE_TOKEN = "";
 const EZDATA_WEB_BASE = "https://EzData-PaperColor.m5stack.com";
+const EZDATA_MAX_WEB_BASE = "https://ezdata-papercolor.m5stack.com";
+function buildEzdataWebUrl(token) {
+  const template = getEzdataDeviceType() === "papercolor-max" ? EZDATA_MAX_WEB_URL : EZDATA_WEB_URL;
+  return template.replace("__TOKEN__", token);
+}
+function getEzdataWebBase() {
+  return getEzdataDeviceType() === "papercolor-max" ? EZDATA_MAX_WEB_BASE : EZDATA_WEB_BASE;
+}
 const EZDATA_QR_LIBRARY_SRC = "https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js";
 
 let ezdataPollTimer = null;
@@ -3561,7 +4744,8 @@ async function renderEzdataQrCode(token) {
   host.innerHTML = "";
   if (!token) return;
 
-  const qrUrl = EZDATA_BIND_URL.replace("__TOKEN__", encodeURIComponent(token));
+  const qrUrl = EZDATA_BIND_URL.replace("__TOKEN__", encodeURIComponent(token))
+    .replace("__DEVICE_TYPE__", encodeURIComponent(getEzdataDeviceType()));
 
   try {
     const qrcodeFactory = await loadEzdataQrLibrary();
@@ -3588,15 +4772,20 @@ async function loadMode2Config() {
     modeConfig.auto_slideshow = data.auto_slideshow;
     modeConfig.low_power_mode = !!data.low_power_mode;
     modeConfig.interval_minutes = data.interval_minutes;
+    if (data.model) modeConfig.model = data.model;
+    if (data.display) modeConfig.display = data.display;
+    if (data.limits) modeConfig.limits = data.limits;
+    applyModelIdentity();
+    updateDisplaySizeLabels();
 
     if (token) token.value = activeToken;
 
     // Web visit URL
     const visitLink = document.getElementById("ezdata-visit-url");
     if (visitLink && activeToken) {
-      const webUrl = EZDATA_WEB_URL.replace("__TOKEN__", activeToken);
+      const webUrl = buildEzdataWebUrl(activeToken);
       visitLink.href = webUrl;
-      visitLink.textContent = EZDATA_WEB_BASE;
+      visitLink.textContent = getEzdataWebBase();
     }
 
     if (data.connected) {
@@ -3621,11 +4810,129 @@ function stopEzdataPolling() {
   if (ezdataPollTimer) { clearInterval(ezdataPollTimer); ezdataPollTimer = null; }
 }
 
+// ==================== Prompt Sound Help ====================
+const promptSoundHelp = {
+  btn: null,
+  tip: null,
+  pinned: false,
+  pointerType: "mouse",
+  closeTimer: null
+};
+
+function promptSoundHelpCancelClose() {
+  if (promptSoundHelp.closeTimer) {
+    clearTimeout(promptSoundHelp.closeTimer);
+    promptSoundHelp.closeTimer = null;
+  }
+}
+
+function promptSoundHelpPosition() {
+  const { btn, tip } = promptSoundHelp;
+  if (!btn || !tip || tip.classList.contains("hidden")) return;
+  const margin = 12;
+  const gap = 8;
+  const rect = btn.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = document.documentElement.clientHeight || window.innerHeight;
+  tip.style.left = "0px";
+  tip.style.top = "0px";
+  const tw = tip.offsetWidth;
+  const th = tip.offsetHeight;
+  let left = rect.left + rect.width / 2 - tw / 2;
+  left = Math.min(Math.max(left, margin), Math.max(margin, vw - tw - margin));
+  let top = rect.bottom + gap;
+  if (top + th > vh - margin) top = rect.top - th - gap;
+  top = Math.min(Math.max(top, margin), Math.max(margin, vh - th - margin));
+  tip.style.left = Math.round(left) + "px";
+  tip.style.top = Math.round(top) + "px";
+}
+
+function promptSoundHelpOpen(pin) {
+  const { btn, tip } = promptSoundHelp;
+  if (!btn || !tip) return;
+  promptSoundHelpCancelClose();
+  if (pin) promptSoundHelp.pinned = true;
+  tip.classList.remove("hidden");
+  btn.setAttribute("aria-expanded", "true");
+  promptSoundHelpPosition();
+}
+
+function promptSoundHelpClose(force) {
+  const { btn, tip } = promptSoundHelp;
+  if (!btn || !tip) return;
+  if (promptSoundHelp.pinned && !force) return;
+  promptSoundHelpCancelClose();
+  if (force) promptSoundHelp.pinned = false;
+  tip.classList.add("hidden");
+  btn.setAttribute("aria-expanded", "false");
+}
+
+function promptSoundHelpScheduleClose() {
+  if (promptSoundHelp.pinned) return;
+  promptSoundHelpCancelClose();
+  promptSoundHelp.closeTimer = setTimeout(() => {
+    promptSoundHelp.closeTimer = null;
+    promptSoundHelpClose(false);
+  }, 120);
+}
+
+function initPromptSoundHelp() {
+  const btn = document.getElementById("prompt-sound-help-btn");
+  const tip = document.getElementById("prompt-sound-help-tip");
+  if (!btn || !tip) return;
+  promptSoundHelp.btn = btn;
+  promptSoundHelp.tip = tip;
+
+  btn.addEventListener("pointerenter", e => {
+    if (e.pointerType === "mouse") promptSoundHelpOpen(false);
+  });
+  btn.addEventListener("pointerleave", e => {
+    if (e.pointerType === "mouse") promptSoundHelpScheduleClose();
+  });
+  tip.addEventListener("pointerenter", () => {
+    if (!promptSoundHelp.pinned) promptSoundHelpCancelClose();
+  });
+  tip.addEventListener("pointerleave", e => {
+    if (e.pointerType === "mouse") promptSoundHelpScheduleClose();
+  });
+  btn.addEventListener("focus", () => promptSoundHelpOpen(false));
+  btn.addEventListener("blur", () => promptSoundHelpClose(true));
+  btn.addEventListener("pointerdown", e => {
+    promptSoundHelp.pointerType = e.pointerType || "mouse";
+  });
+  btn.addEventListener("click", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const isTouchLike = promptSoundHelp.pointerType === "touch" || promptSoundHelp.pointerType === "pen";
+    const isKeyboard = e.detail === 0;
+    if (isTouchLike || isKeyboard) {
+      if (promptSoundHelp.pinned) promptSoundHelpClose(true);
+      else promptSoundHelpOpen(true);
+    } else {
+      promptSoundHelpOpen(false);
+    }
+  });
+  document.addEventListener("click", e => {
+    if (tip.classList.contains("hidden")) return;
+    if (btn.contains(e.target) || tip.contains(e.target)) return;
+    promptSoundHelpClose(true);
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !tip.classList.contains("hidden")) {
+      e.preventDefault();
+      promptSoundHelpClose(true);
+    }
+  });
+  window.addEventListener("resize", promptSoundHelpPosition);
+  document.addEventListener("scroll", promptSoundHelpPosition, true);
+}
+
 // ==================== Initialization ====================
 async function init() {
   bindDeviceNameInput("device-name-input");
   await Promise.all([loadWifiModes(), loadSetupConfig()]);
   updateBattery();
+  pollDeviceStatus();
 
   try {
     const [ready, status] = await Promise.all([
@@ -3650,12 +4957,17 @@ async function init() {
 }
 
 window.addEventListener("resize", () => {
-  if (currentMode === "mode_1") applyModeConfig();
+  if (currentMode === "mode_1" && isPreviewConfigReady()) applyModeConfig();
 });
 
+initPromptSoundHelp();
+watchPreviewDisplayChanges();
+window.addEventListener("pagehide", disposePv61522Worker);
 init();
 // Battery polling every 60 seconds
 setInterval(updateBattery, 60000);
+// Device runtime status polling every 2 seconds
+setInterval(pollDeviceStatus, 2000);
 </script>
 
 </body>

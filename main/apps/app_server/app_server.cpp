@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "apps/app_server/app_server.h"
+#include "hal/papercolor_interval.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -30,6 +31,10 @@
 #include "apps/ezdata_photo_push/ezdata_photo_push.h"
 #include "hal/utils/dns_server/dns_server.h"
 #include "hal/hal.h"
+#include "hal/papercolor_model.h"
+#include "hal/papercolor_rotation.h"
+#include "hal/utils/image/image_utils.h"
+#include "hal/utils/image/epd_calibration.h"
 #include "mdns.h"
 #include "apps/app_manager/app_manager.h"
 #include "hal/ezdata/hal_ezdata.h"
@@ -52,11 +57,35 @@ extern const char _binary_index_html_start[] asm("_binary_index_html_start");
 extern const char _binary_index_html_end[] asm("_binary_index_html_end");
 #endif
 
-#define SCAN_TIMEOUT_MS    (8000)
-#define CONNECT_TIMEOUT_MS (15000)
-#define UPLOAD_MAX_SIZE    (2 * 1024 * 1024)
-#define PHOTOS_PER_PAGE    (16)
-#define MAX_PHOTOS         (500)
+#include "upload_limits.h"
+
+#define SCAN_TIMEOUT_MS          (8000)
+#define CONNECT_TIMEOUT_MS       (15000)
+#define DISPLAY_CALIBRATION_SIZE (331776)
+#define UPLOAD_TEMP_PATH         BASE_PATH "/.upload.tmp"
+#define PHOTOS_PER_PAGE          (16)
+#define MAX_PHOTOS               (500)
+
+static size_t upload_max_size(void)
+{
+    return papercolor_is_max() ? UPLOAD_MAX_SIZE_MAX : UPLOAD_MAX_SIZE_C151;
+}
+
+static void add_device_capabilities(cJSON *r)
+{
+    const bool is_max = papercolor_is_max();
+    cJSON *display    = cJSON_AddObjectToObject(r, "display");
+    cJSON *landscape  = cJSON_AddObjectToObject(display, "landscape");
+    cJSON *portrait   = cJSON_AddObjectToObject(display, "portrait");
+    cJSON *limits     = cJSON_AddObjectToObject(r, "limits");
+
+    cJSON_AddStringToObject(r, "model", is_max ? "PaperColor MAX" : "PaperColor");
+    cJSON_AddNumberToObject(landscape, "width", is_max ? 1600 : 600);
+    cJSON_AddNumberToObject(landscape, "height", is_max ? 1200 : 400);
+    cJSON_AddNumberToObject(portrait, "width", is_max ? 1200 : 400);
+    cJSON_AddNumberToObject(portrait, "height", is_max ? 1600 : 600);
+    cJSON_AddNumberToObject(limits, "upload_max_bytes", (double)upload_max_size());
+}
 
 /* ==== Static state ==== */
 static httpd_handle_t g_srv         = NULL;
@@ -223,6 +252,8 @@ static esp_err_t send_error_response(httpd_req_t *req, int code, const char *msg
     httpd_resp_set_status(req, code == 400   ? "400 Bad Request"
                                : code == 403 ? "403 Forbidden"
                                : code == 404 ? "404 Not Found"
+                               : code == 413 ? "413 Payload Too Large"
+                               : code == 507 ? "507 Insufficient Storage"
                                              : "500 Internal Server Error");
     httpd_resp_set_type(req, "application/json");
     cJSON *r = cJSON_CreateObject();
@@ -382,6 +413,9 @@ static int perform_wifi_connect(const char *ssid, const char *pass)
     esp_err_t err = WiFi.connect(ssid, pass ? pass : "", CONNECT_TIMEOUT_MS);
 
     app_manager_resume_wifi_reconnect();
+    if (papercolor_is_max()) {
+        hal.playPromptSound(err == ESP_OK ? audio::PromptSound::WifiSuccess : audio::PromptSound::WifiFail);
+    }
 
     if (err == ESP_OK) {
         app_server_clear_connecting_state();
@@ -447,18 +481,22 @@ static esp_err_t h_wifi_config(httpd_req_t *req)
         return send_error_response(req, 400, "bad json");
     }
 
-    cJSON *ssid_j        = cJSON_GetObjectItem(j, "ssid");
-    cJSON *pass_j        = cJSON_GetObjectItem(j, "password");
-    cJSON *mode_j        = cJSON_GetObjectItem(j, "mode");
-    cJSON *boot_sound_j  = cJSON_GetObjectItem(j, "boot_sound");
-    cJSON *device_name_j = cJSON_GetObjectItem(j, "device_name");
+    cJSON *ssid_j         = cJSON_GetObjectItem(j, "ssid");
+    cJSON *pass_j         = cJSON_GetObjectItem(j, "password");
+    cJSON *mode_j         = cJSON_GetObjectItem(j, "mode");
+    cJSON *boot_sound_j   = cJSON_GetObjectItem(j, "boot_sound");
+    cJSON *prompt_sound_j = cJSON_GetObjectItem(j, "prompt_sound");
+    cJSON *device_name_j  = cJSON_GetObjectItem(j, "device_name");
 
-    const bool has_ssid        = cJSON_IsString(ssid_j) && ssid_j->valuestring;
-    const bool has_boot_sound  = cJSON_IsBool(boot_sound_j);
-    const bool has_device_name = cJSON_IsString(device_name_j) && device_name_j->valuestring;
-    const bool boot_sound      = has_boot_sound && cJSON_IsTrue(boot_sound_j);
+    const bool has_ssid           = cJSON_IsString(ssid_j) && ssid_j->valuestring;
+    const bool has_boot_sound     = cJSON_IsBool(boot_sound_j);
+    const bool has_prompt_sound   = cJSON_IsBool(prompt_sound_j);
+    const bool apply_prompt_sound = has_prompt_sound && papercolor_is_max();
+    const bool has_device_name    = cJSON_IsString(device_name_j) && device_name_j->valuestring;
+    const bool boot_sound         = has_boot_sound && cJSON_IsTrue(boot_sound_j);
+    const bool prompt_sound       = apply_prompt_sound && cJSON_IsTrue(prompt_sound_j);
 
-    if (!has_ssid && !has_boot_sound && !has_device_name &&
+    if (!has_ssid && !has_boot_sound && !has_prompt_sound && !has_device_name &&
         !(cJSON_IsString(mode_j) && mode_j->valuestring && mode_j->valuestring[0])) {
         cJSON_Delete(j);
         return send_error_response(req, 400, "ssid required");
@@ -533,10 +571,13 @@ static esp_err_t h_wifi_config(httpd_req_t *req)
         app_server_set_mode_state(mode_buf);
     }
 
-    if (has_boot_sound || has_device_name) {
+    if (has_boot_sound || apply_prompt_sound || has_device_name) {
         hal.settingsLock();
         if (has_boot_sound) {
             hal.settings.boot_sound = boot_sound;
+        }
+        if (apply_prompt_sound) {
+            hal.settings.prompt_sound = prompt_sound;
         }
         if (has_device_name) {
             cstring_copy(hal.settings.device_name, device_name_buf, sizeof(hal.settings.device_name));
@@ -545,6 +586,9 @@ static esp_err_t h_wifi_config(httpd_req_t *req)
 
         if (has_boot_sound) {
             hal.settingsSave(SETTING_BOOT_SOUND);
+        }
+        if (apply_prompt_sound) {
+            hal.settingsSave(SETTING_PROMPT_SOUND);
         }
         if (has_device_name) {
             hal.settingsSave(SETTING_DEVICE_NAME);
@@ -555,15 +599,22 @@ static esp_err_t h_wifi_config(httpd_req_t *req)
     }
 
     bool saved_boot_sound                                    = false;
+    bool saved_prompt_sound                                  = true;
     char saved_device_name[sizeof(hal.settings.device_name)] = {0};
     hal.settingsLock();
-    saved_boot_sound = hal.settings.boot_sound;
+    saved_boot_sound   = hal.settings.boot_sound;
+    saved_prompt_sound = hal.settings.prompt_sound;
     cstring_copy(saved_device_name, hal.settings.device_name, sizeof(saved_device_name));
     hal.settingsUnlock();
+    if (!saved_device_name[0]) {
+        cstring_copy(saved_device_name, papercolor_default_device_name(), sizeof(saved_device_name));
+    }
 
     cJSON *r = cJSON_CreateObject();
     cJSON_AddStringToObject(r, "status", "ok");
+    cJSON_AddStringToObject(r, "model", papercolor_is_max() ? "PaperColor MAX" : "PaperColor");
     cJSON_AddBoolToObject(r, "boot_sound", saved_boot_sound);
+    cJSON_AddBoolToObject(r, "prompt_sound", saved_prompt_sound);
     cJSON_AddStringToObject(r, "device_name", saved_device_name);
     send_json_response(req, r);
     cJSON_Delete(r);
@@ -575,6 +626,7 @@ static esp_err_t h_wifi_status(httpd_req_t *req)
     cJSON *r                                                = cJSON_CreateObject();
     std::string ssid                                        = WiFi.SSID();
     bool boot_sound                                         = false;
+    bool prompt_sound                                       = true;
     char device_name[sizeof(hal.settings.device_name)]      = {0};
     char current_mode[sizeof(g_dev_state.current_mode)]     = {0};
     char requested_mode[sizeof(g_dev_state.requested_mode)] = {0};
@@ -582,14 +634,19 @@ static esp_err_t h_wifi_status(httpd_req_t *req)
     bool connected                                          = WiFi.isConnected();
 
     hal.settingsLock();
-    boot_sound = hal.settings.boot_sound;
+    boot_sound   = hal.settings.boot_sound;
+    prompt_sound = hal.settings.prompt_sound;
     cstring_copy(device_name, hal.settings.device_name, sizeof(device_name));
     hal.settingsUnlock();
 
     strlcpy(current_mode, g_dev_state.current_mode, sizeof(current_mode));
     strlcpy(requested_mode, g_dev_state.requested_mode, sizeof(requested_mode));
     strlcpy(conn_err, g_dev_state.conn_err, sizeof(conn_err));
+    if (!device_name[0]) {
+        strlcpy(device_name, papercolor_default_device_name(), sizeof(device_name));
+    }
 
+    cJSON_AddStringToObject(r, "model", papercolor_is_max() ? "PaperColor MAX" : "PaperColor");
     cJSON_AddBoolToObject(r, "connected", connected);
     cJSON_AddStringToObject(r, "mode", current_mode);
     cJSON_AddStringToObject(r, "requested_mode", requested_mode);
@@ -601,6 +658,7 @@ static esp_err_t h_wifi_status(httpd_req_t *req)
         cJSON_AddStringToObject(r, "ip", ip.c_str());
     }
     cJSON_AddBoolToObject(r, "boot_sound", boot_sound);
+    cJSON_AddBoolToObject(r, "prompt_sound", prompt_sound);
     cJSON_AddStringToObject(r, "device_name", device_name);
     send_json_response(req, r);
     cJSON_Delete(r);
@@ -759,27 +817,109 @@ static esp_err_t h_photos_list(httpd_req_t *req)
     return ESP_OK;
 }
 
+static const char *mem_find_bytes(const char *hay, size_t hlen, const char *needle, size_t nlen)
+{
+    if (!hay || !needle || nlen == 0 || nlen > hlen) {
+        return NULL;
+    }
+    for (size_t i = 0; i <= hlen - nlen; i++) {
+        if (memcmp(hay + i, needle, nlen) == 0) {
+            return hay + i;
+        }
+    }
+    return NULL;
+}
+
+static bool extract_part_attr(const char *headers, size_t hlen, const char *key, char *out, size_t out_sz)
+{
+    const size_t klen = strlen(key);
+    const char *p     = mem_find_bytes(headers, hlen, key, klen);
+    if (!p) {
+        out[0] = 0;
+        return false;
+    }
+    p += klen;
+    const char *end = headers + hlen;
+    const char *e   = p;
+    while (e < end && *e != '"' && *e != '\r' && *e != '\n') {
+        e++;
+    }
+    size_t n = (size_t)(e - p);
+    if (n >= out_sz) {
+        n = out_sz - 1;
+    }
+    memcpy(out, p, n);
+    out[n] = 0;
+    return true;
+}
+
+static bool validate_image_file(const char *path, const char *ext)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        return false;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    uint8_t *buf = (uint8_t *)malloc(65536);
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+    size_t n = fread(buf, 1, 65536, f);
+    bool ok  = false;
+    if (n > 0) {
+        char ext_dot[16];
+        snprintf(ext_dot, sizeof(ext_dot), ".%s", ext);
+        int width = 0, height = 0;
+        if (get_image_size_from_memory(buf, n, &width, &height, ext_dot) && width > 0 && height > 0) {
+            ok = true;
+        } else if (strcasecmp(ext, "webp") == 0) {
+            ok = n >= 12 && memcmp(buf, "RIFF", 4) == 0 && memcmp(buf + 8, "WEBP", 4) == 0;
+        } else if (strcasecmp(ext, "gif") == 0) {
+            ok = n >= 6 && (memcmp(buf, "GIF87a", 6) == 0 || memcmp(buf, "GIF89a", 6) == 0);
+        }
+    }
+    free(buf);
+
+    if (ok && strcasecmp(ext, "png") == 0) {
+        if (st.st_size < 12) {
+            ok = false;
+        } else {
+            uint8_t tail[12];
+            if (fseek(f, -(long)sizeof(tail), SEEK_END) == 0 && fread(tail, 1, sizeof(tail), f) == sizeof(tail)) {
+                ok = memcmp(tail + 4, "IEND", 4) == 0;
+            } else {
+                ok = false;
+            }
+        }
+    } else if (ok && (strcasecmp(ext, "jpg") == 0 || strcasecmp(ext, "jpeg") == 0)) {
+        if (st.st_size < 2) {
+            ok = false;
+        } else {
+            uint8_t tail[2];
+            if (fseek(f, -2, SEEK_END) == 0 && fread(tail, 1, sizeof(tail), f) == sizeof(tail)) {
+                ok = tail[0] == 0xFF && tail[1] == 0xD9;
+            } else {
+                ok = false;
+            }
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
 static esp_err_t h_photos_upload(httpd_req_t *req)
 {
-    if (req->content_len > UPLOAD_MAX_SIZE) {
-        return send_error_response(req, 400, "file too large");
+    const size_t max_size = upload_max_size();
+    if (req->content_len == 0) {
+        return send_error_response(req, 400, "no file");
     }
-
-    char *body = (char *)malloc(req->content_len + 1);
-    if (!body) {
-        return send_error_response(req, 500, "oom");
+    if (!upload_content_length_allowed(req->content_len, max_size)) {
+        return send_error_response(req, 413, "file too large");
     }
-    size_t left = req->content_len, off = 0;
-    while (left > 0) {
-        int ret = httpd_req_recv(req, body + off, left);
-        if (ret <= 0) {
-            free(body);
-            return send_error_response(req, 500, "read err");
-        }
-        off += ret;
-        left -= ret;
-    }
-    body[off] = 0;
 
     char ct[256];
     const char *p = NULL;
@@ -787,7 +927,6 @@ static esp_err_t h_photos_upload(httpd_req_t *req)
         p = strstr(ct, "boundary=");
     }
     if (!p) {
-        free(body);
         return send_error_response(req, 400, "no boundary");
     }
     p += 9;
@@ -800,165 +939,390 @@ static esp_err_t h_photos_upload(httpd_req_t *req)
         bd[bi++] = *p++;
     }
     bd[bi] = 0;
-
+    if (bi == 0) {
+        return send_error_response(req, 400, "no boundary");
+    }
     char bd_marker[132];
     snprintf(bd_marker, sizeof(bd_marker), "--%s", bd);
     char bd_sep[136];
     snprintf(bd_sep, sizeof(bd_sep), "\r\n--%s", bd);
-    size_t bdl  = strlen(bd_marker);
-    size_t bdsl = strlen(bd_sep);
+    const size_t bdl  = strlen(bd_marker);
+    const size_t bdsl = strlen(bd_sep);
 
-    auto mem_find = [&](const char *hay, size_t hlen, const char *needle, size_t nlen) -> const char * {
-        if (nlen > hlen) {
-            return NULL;
-        }
-        for (size_t i = 0; i <= hlen - nlen; i++) {
-            if (memcmp(hay + i, needle, nlen) == 0) {
-                return hay + i;
-            }
-        }
-        return NULL;
-    };
+    const size_t cap = UPLOAD_CHUNK_SIZE + bdsl + 512;
+    char *inbuf      = (char *)malloc(cap);
+    if (!inbuf) {
+        return send_error_response(req, 500, "oom");
+    }
 
-    const char *filedata = NULL, *orig_fn = NULL;
+    size_t blen        = 0;
+    size_t received    = 0;
+    const size_t total = req->content_len;
+    FILE *tmpf         = NULL;
+    bool write_err     = false;
+    bool parse_err     = false;
+    bool recv_err      = false;
+    bool commit_err    = false;
+    bool too_large     = false;
+    bool finished      = false;
+    bool have_file     = false;
     size_t flen        = 0;
+    char ext[16]       = "jpg";
     char action[32]    = "upload_only";
     char algorithm[16] = "dither";
-    const char *pos = body, *end = body + off;
-    while (pos < end) {
-        size_t remaining = end - pos;
-        const char *s    = mem_find(pos, remaining, bd_marker, bdl);
-        if (!s) {
-            break;
-        }
-        const char *part = s + bdl;
-        remaining        = end - part;
-        if (remaining >= 2 && *part == '\r' && *(part + 1) == '\n') {
-            part += 2;
-            remaining -= 2;
-        } else if (remaining >= 2 && *part == '-' && *(part + 1) == '-') {
-            break;
-        }
 
-        const char *hdr_end = mem_find(part, remaining, "\r\n\r\n", 4);
-        if (!hdr_end) {
+    auto fill_more = [&]() -> int {
+        if (received >= total) {
+            return 0;
+        }
+        size_t room = cap - blen;
+        if (room == 0) {
+            return 0;
+        }
+        size_t want = total - received;
+        if (want > room) {
+            want = room;
+        }
+        int ret = httpd_req_recv(req, inbuf + blen, want);
+        if (ret <= 0) {
+            recv_err = true;
+            return -1;
+        }
+        received += (size_t)ret;
+        blen += (size_t)ret;
+        return ret;
+    };
+    auto consume_prefix = [&](size_t n) {
+        if (n >= blen) {
+            blen = 0;
+            return;
+        }
+        memmove(inbuf, inbuf + n, blen - n);
+        blen -= n;
+    };
+    auto ensure_bytes = [&](size_t need) -> bool {
+        while (blen < need) {
+            if (fill_more() <= 0) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    hal_storage_prepare_photo_fs_access();
+    hal_storage_lock();
+    unlink(UPLOAD_TEMP_PATH);
+
+    uint64_t storage_total        = 0;
+    uint64_t storage_free         = 0;
+    const bool storage_free_known = (esp_vfs_fat_info(BASE_PATH, &storage_total, &storage_free) == ESP_OK);
+    bool storage_full             = false;
+    auto note_write_failure       = [&]() {
+        write_err = true;
+        if (errno == ENOSPC) storage_full = true;
+    };
+    auto write_file_chunk = [&](const char *data, size_t len) {
+        if (len == 0 || write_err) return;
+        if (storage_free_known && ((uint64_t)flen + (uint64_t)len > storage_free)) {
+            storage_full = true;
+            write_err    = true;
+            return;
+        }
+        errno = 0;
+        if (fwrite(data, 1, len, tmpf) != len) {
+            note_write_failure();
+        }
+    };
+
+    const char *bm = NULL;
+    while (!(bm = mem_find_bytes(inbuf, blen, bd_marker, bdl))) {
+        if (blen >= cap || fill_more() <= 0) {
+            parse_err = true;
             break;
         }
-        hdr_end += 4;
-        remaining = end - hdr_end;
+    }
+    if (!parse_err) {
+        consume_prefix((size_t)(bm - inbuf) + bdl);
+        if (!ensure_bytes(2)) {
+            parse_err = true;
+        } else if (inbuf[0] == '-' && inbuf[1] == '-') {
+            consume_prefix(2);
+            finished = true;
+        } else if (inbuf[0] == '\r' && inbuf[1] == '\n') {
+            consume_prefix(2);
+        } else {
+            parse_err = true;
+        }
+    }
 
-        const char *next = NULL;
-        {
-            const char *sp = hdr_end;
-            size_t sr      = remaining;
-            while (sp < end) {
-                sp = mem_find(sp, sr, bd_sep, bdsl);
-                if (!sp) {
+    while (!parse_err && !finished) {
+        char hdr[1024];
+        size_t hlen    = 0;
+        bool hdr_found = false;
+        while (true) {
+            const char *he = mem_find_bytes(inbuf, blen, "\r\n\r\n", 4);
+            if (he) {
+                hlen = (size_t)(he - inbuf);
+                if (hlen >= sizeof(hdr)) {
+                    parse_err = true;
                     break;
                 }
-                next = sp + 2;
+                memcpy(hdr, inbuf, hlen);
+                hdr[hlen] = 0;
+                consume_prefix(hlen + 4);
+                hdr_found = true;
+                break;
+            }
+            if (blen >= cap || fill_more() <= 0) {
+                parse_err = true;
                 break;
             }
         }
-
-        const char *val_end = next ? next : end;
-        while (val_end > hdr_end && (val_end[-1] == '\n' || val_end[-1] == '\r')) {
-            val_end--;
+        if (parse_err || !hdr_found) {
+            parse_err = true;
+            break;
         }
-        size_t vlen = val_end - hdr_end;
 
-        if (mem_find(part, hdr_end - part, "name=\"file\"", 11) && mem_find(part, hdr_end - part, "filename=\"", 10)) {
-            const char *fn_s = mem_find(part, hdr_end - part, "filename=\"", 10);
-            if (fn_s) {
-                fn_s += 10;
-                const char *fn_e = (const char *)memchr(fn_s, '"', hdr_end - fn_s);
-                if (fn_e) {
-                    char fnbuf[128];
-                    size_t fnl = fn_e - fn_s;
-                    if (fnl >= sizeof(fnbuf)) {
-                        fnl = sizeof(fnbuf) - 1;
+        char part_name[32] = {0};
+        char orig_fn[128]  = {0};
+        extract_part_attr(hdr, hlen, "name=\"", part_name, sizeof(part_name));
+        extract_part_attr(hdr, hlen, "filename=\"", orig_fn, sizeof(orig_fn));
+        const bool is_file_part = strcmp(part_name, "file") == 0;
+
+        if (is_file_part) {
+            if (have_file) {
+                parse_err = true;
+                break;
+            }
+            if (orig_fn[0]) {
+                const char *dot = strrchr(orig_fn, '.');
+                if (dot) {
+                    const char *e = dot + 1;
+                    int ei        = 0;
+                    while (*e && ei < (int)sizeof(ext) - 1) {
+                        ext[ei++] = (*e >= 'A' && *e <= 'Z') ? *e + 32 : *e;
+                        e++;
                     }
-                    memcpy(fnbuf, fn_s, fnl);
-                    fnbuf[fnl] = 0;
-                    orig_fn    = fnbuf;
+                    ext[ei] = 0;
+                    if (strcmp(ext, "jpeg") == 0) {
+                        strcpy(ext, "jpg");
+                    }
+                } else {
+                    strcpy(ext, "jpg");
+                }
+            } else {
+                strcpy(ext, "jpg");
+            }
+            tmpf = fopen(UPLOAD_TEMP_PATH, "wb");
+            if (!tmpf) {
+                write_err = true;
+                parse_err = true;
+                break;
+            }
+            have_file = true;
+        }
+
+        char field_val[64] = {0};
+        size_t field_len   = 0;
+        bool part_done     = false;
+        while (!parse_err && !part_done) {
+            const char *sep = mem_find_bytes(inbuf, blen, bd_sep, bdsl);
+            if (sep) {
+                const size_t dlen = (size_t)(sep - inbuf);
+                if (is_file_part) {
+                    if (!upload_file_append_allowed(flen, dlen, max_size)) {
+                        too_large = true;
+                        parse_err = true;
+                        break;
+                    }
+                    if (dlen > 0) {
+                        write_file_chunk(inbuf, dlen);
+                    }
+                    flen += dlen;
+                } else {
+                    size_t copy             = dlen;
+                    const size_t remain_cap = field_len < sizeof(field_val) ? sizeof(field_val) - 1 - field_len : 0;
+                    if (copy > remain_cap) {
+                        copy = remain_cap;
+                    }
+                    memcpy(field_val + field_len, inbuf, copy);
+                    field_len += copy;
+                    field_val[field_len] = 0;
+                }
+                consume_prefix(dlen + bdsl);
+                part_done = true;
+            } else {
+                const size_t keep = bdsl - 1;
+                if (blen > keep) {
+                    const size_t writable = blen - keep;
+                    if (is_file_part) {
+                        if (!upload_file_append_allowed(flen, writable, max_size)) {
+                            too_large = true;
+                            parse_err = true;
+                            break;
+                        }
+                        if (writable > 0) {
+                            write_file_chunk(inbuf, writable);
+                        }
+                        flen += writable;
+                    } else {
+                        if (field_len + writable >= sizeof(field_val)) {
+                            parse_err = true;
+                            break;
+                        }
+                        memcpy(field_val + field_len, inbuf, writable);
+                        field_len += writable;
+                        field_val[field_len] = 0;
+                    }
+                    consume_prefix(writable);
+                }
+                if (fill_more() <= 0) {
+                    parse_err = true;
+                    break;
                 }
             }
-            filedata = hdr_end;
-            flen     = vlen;
-        } else if (mem_find(part, hdr_end - part, "name=\"action\"", 13)) {
-            if (vlen >= sizeof(action)) {
-                vlen = sizeof(action) - 1;
-            }
-            memcpy(action, hdr_end, vlen);
-            action[vlen] = 0;
-        } else if (mem_find(part, hdr_end - part, "name=\"algorithm\"", 16)) {
-            if (vlen >= sizeof(algorithm)) {
-                vlen = sizeof(algorithm) - 1;
-            }
-            memcpy(algorithm, hdr_end, vlen);
-            algorithm[vlen] = 0;
         }
-        pos = next ? next : end;
-    }
+        if (parse_err || !part_done) {
+            parse_err = true;
+            break;
+        }
 
-    if (!filedata || flen == 0) {
-        free(body);
-        return send_error_response(req, 400, "no file");
-    }
-
-    char ext[16];
-    if (orig_fn && *orig_fn) {
-        const char *dot = strrchr(orig_fn, '.');
-        if (dot) {
-            const char *e = dot + 1;
-            int ei        = 0;
-            while (*e && ei < 15) {
-                ext[ei++] = (*e >= 'A' && *e <= 'Z') ? *e + 32 : *e;
-                e++;
+        if (!is_file_part) {
+            if (strcmp(part_name, "action") == 0) {
+                strlcpy(action, field_val, sizeof(action));
+            } else if (strcmp(part_name, "algorithm") == 0) {
+                strlcpy(algorithm, field_val, sizeof(algorithm));
             }
-            ext[ei] = 0;
-            if (strcmp(ext, "jpeg") == 0) strcpy(ext, "jpg");
+        }
+
+        if (!ensure_bytes(2)) {
+            parse_err = true;
+            break;
+        }
+        if (inbuf[0] == '-' && inbuf[1] == '-') {
+            consume_prefix(2);
+            finished = true;
+        } else if (inbuf[0] == '\r' && inbuf[1] == '\n') {
+            consume_prefix(2);
         } else {
-            strcpy(ext, "jpg");
+            parse_err = true;
+            break;
         }
-    } else {
-        strcpy(ext, "jpg");
     }
 
-    char fname[64];
-    hal_storage_prepare_photo_fs_access();
-    hal_storage_lock();
-    if (generate_next_photo_name(ext, algorithm, fname, sizeof(fname)) != ESP_OK) {
-        hal_storage_unlock();
-        free(body);
-        return send_error_response(req, 500, "name gen fail");
+    if (tmpf) {
+        errno = 0;
+        if (fflush(tmpf) != 0) {
+            note_write_failure();
+        }
+        errno = 0;
+        if (fclose(tmpf) != 0) {
+            note_write_failure();
+        }
+        tmpf = NULL;
     }
 
+    {
+        char drain[256];
+        while (received < total) {
+            size_t want = total - received;
+            if (want > sizeof(drain)) {
+                want = sizeof(drain);
+            }
+            int ret = httpd_req_recv(req, drain, want);
+            if (ret <= 0) {
+                break;
+            }
+            received += (size_t)ret;
+        }
+    }
+
+    bool ok = !parse_err && !write_err && have_file && finished && flen > 0;
+    if (ok) {
+        struct stat st;
+        if (stat(UPLOAD_TEMP_PATH, &st) != 0 || !S_ISREG(st.st_mode) || (size_t)st.st_size != flen ||
+            !validate_image_file(UPLOAD_TEMP_PATH, ext)) {
+            ok = false;
+        }
+    }
+
+    char fname[64] = {0};
     char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/%s", BASE_PATH, fname);
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        hal_storage_unlock();
-        free(body);
-        return send_error_response(req, 500, "write fail");
+    if (ok) {
+        bool renamed = false;
+        for (int attempt = 0; attempt < 4 && !renamed; ++attempt) {
+            if (generate_next_photo_name(ext, algorithm, fname, sizeof(fname)) != ESP_OK) {
+                commit_err = true;
+                ok         = false;
+                break;
+            }
+            snprintf(path, sizeof(path), "%s/%s", BASE_PATH, fname);
+            struct stat dst_st;
+            errno = 0;
+            if (stat(path, &dst_st) == 0) {
+                continue;
+            }
+            if (errno != ENOENT) {
+                commit_err = true;
+                ok         = false;
+                break;
+            }
+            if (rename(UPLOAD_TEMP_PATH, path) != 0) {
+                if (errno == ENOSPC) storage_full = true;
+                commit_err = true;
+                ok         = false;
+                break;
+            }
+            renamed = true;
+        }
+        if (!renamed) {
+            commit_err = true;
+            ok         = false;
+        }
     }
-    fwrite(filedata, 1, flen, f);
-    fclose(f);
+
+    if (!ok) {
+        unlink(UPLOAD_TEMP_PATH);
+        hal_storage_unlock();
+        free(inbuf);
+        if (too_large) {
+            return send_error_response(req, 413, "file too large");
+        }
+        if (recv_err) {
+            return send_error_response(req, 500, "read err");
+        }
+        if (storage_full) {
+            return send_error_response(req, 507, "storage full");
+        }
+        if (write_err || commit_err) {
+            return send_error_response(req, 500, "write fail");
+        }
+        if (!have_file || flen == 0) {
+            return send_error_response(req, 400, "no file");
+        }
+        if (parse_err || !finished) {
+            return send_error_response(req, 400, "bad form");
+        }
+        return send_error_response(req, 400, "invalid image");
+    }
     hal_storage_unlock();
+    free(inbuf);
 
     cJSON *r = cJSON_CreateObject();
     cJSON_AddStringToObject(r, "status", "ok");
     cJSON_AddStringToObject(r, "name", fname);
 
     if (strcmp(action, "upload_display") == 0) {
-        photo_slideshow.displayPhotoByPath(path);
+        if (!photo_slideshow.displayPhotoByPath(path)) {
+            cJSON_Delete(r);
+            return send_error_response(req, 500, "Photo saved but display failed");
+        }
         strlcpy(g_dev_state.current_image, fname, sizeof(g_dev_state.current_image));
         cJSON_AddStringToObject(r, "displaying", fname);
     }
 
     send_json_response(req, r);
     cJSON_Delete(r);
-    free(body);
     return ESP_OK;
 }
 
@@ -1044,10 +1408,12 @@ static esp_err_t h_battery(httpd_req_t *req)
 static esp_err_t h_mode_cfg_get(httpd_req_t *req)
 {
     cJSON *r = cJSON_CreateObject();
-    cJSON_AddStringToObject(r, "orientation", hal.settings.rotation == 0 ? "landscape" : "portrait");
+    cJSON_AddStringToObject(r, "orientation", papercolor::rotation_orientation_name(hal.settings.rotation));
+    cJSON_AddNumberToObject(r, "rotation", hal.settings.rotation);
     cJSON_AddBoolToObject(r, "auto_slideshow", hal.settings.auto_slideshow);
     cJSON_AddNumberToObject(r, "interval_minutes", hal.settings.interval_minutes);
     cJSON_AddBoolToObject(r, "low_power_mode", hal.settings.low_power_mode);
+    add_device_capabilities(r);
     send_json_response(req, r);
     cJSON_Delete(r);
     return ESP_OK;
@@ -1072,13 +1438,28 @@ static esp_err_t h_mode_cfg_set(httpd_req_t *req)
     bool low_power_changed   = false;
 
     hal.settingsLock();
-    cJSON *value_item;
-    value_item = cJSON_GetObjectItem(j, "orientation");
-    if (cJSON_IsString(value_item)) {
-        uint8_t new_rotation = (strcmp(value_item->valuestring, "portrait") == 0) ? 1 : 0;
-        if (new_rotation != hal.settings.rotation) {
-            hal.settings.rotation = new_rotation;
-            orientation_changed   = true;
+    cJSON *value_item = cJSON_GetObjectItem(j, "rotation");
+    bool has_rotation = false;
+    if (cJSON_IsNumber(value_item)) {
+        const double raw = value_item->valuedouble;
+        const int r      = (int)raw;
+        const int max_r  = papercolor_is_max() ? 3 : 1;
+        if ((double)r == raw && r >= 0 && r <= max_r) {
+            has_rotation = true;
+            if ((uint8_t)r != hal.settings.rotation) {
+                hal.settings.rotation = (uint8_t)r;
+                orientation_changed   = true;
+            }
+        }
+    }
+    if (!has_rotation) {
+        value_item = cJSON_GetObjectItem(j, "orientation");
+        if (cJSON_IsString(value_item)) {
+            uint8_t new_rotation = (strcmp(value_item->valuestring, "portrait") == 0) ? 1 : 0;
+            if (new_rotation != hal.settings.rotation) {
+                hal.settings.rotation = new_rotation;
+                orientation_changed   = true;
+            }
         }
     }
     value_item = cJSON_GetObjectItem(j, "auto_slideshow");
@@ -1087,10 +1468,16 @@ static esp_err_t h_mode_cfg_set(httpd_req_t *req)
         slideshow_changed           = true;
     }
     value_item = cJSON_GetObjectItem(j, "interval_minutes");
-    if (cJSON_IsNumber(value_item) && value_item->valueint >= 1 &&
-        value_item->valueint != hal.settings.interval_minutes) {
-        hal.settings.interval_minutes = value_item->valueint;
-        interval_changed              = true;
+    if (cJSON_IsNumber(value_item)) {
+        const double raw = value_item->valuedouble;
+        if (raw >= (double)papercolor::kIntervalMinMinutes && raw <= (double)papercolor::kIntervalMaxMinutes) {
+            const int parsed = (int)raw;
+            if ((double)parsed == raw && papercolor::interval_minutes_valid(parsed) &&
+                parsed != hal.settings.interval_minutes) {
+                hal.settings.interval_minutes = parsed;
+                interval_changed              = true;
+            }
+        }
     }
     value_item = cJSON_GetObjectItem(j, "low_power_mode");
     if (cJSON_IsBool(value_item) && (cJSON_IsTrue(value_item) != hal.settings.low_power_mode)) {
@@ -1099,10 +1486,13 @@ static esp_err_t h_mode_cfg_set(httpd_req_t *req)
     }
 
     char orientation_response[16];
+    uint8_t rotation_response;
     bool slideshow_response;
     int interval_response;
     bool low_power_response;
-    strlcpy(orientation_response, hal.settings.rotation == 0 ? "landscape" : "portrait", sizeof(orientation_response));
+    strlcpy(orientation_response, papercolor::rotation_orientation_name(hal.settings.rotation),
+            sizeof(orientation_response));
+    rotation_response  = hal.settings.rotation;
     slideshow_response = hal.settings.auto_slideshow;
     interval_response  = hal.settings.interval_minutes;
     low_power_response = hal.settings.low_power_mode;
@@ -1124,9 +1514,11 @@ static esp_err_t h_mode_cfg_set(httpd_req_t *req)
 
     cJSON *r = cJSON_CreateObject();
     cJSON_AddStringToObject(r, "orientation", orientation_response);
+    cJSON_AddNumberToObject(r, "rotation", rotation_response);
     cJSON_AddBoolToObject(r, "auto_slideshow", slideshow_response);
     cJSON_AddNumberToObject(r, "interval_minutes", interval_response);
     cJSON_AddBoolToObject(r, "low_power_mode", low_power_response);
+    add_device_capabilities(r);
     send_json_response(req, r);
     cJSON_Delete(r);
     return ESP_OK;
@@ -1135,10 +1527,13 @@ static esp_err_t h_mode_cfg_set(httpd_req_t *req)
 static esp_err_t h_mode2_cfg_get(httpd_req_t *req)
 {
     cJSON *r = cJSON_CreateObject();
-    cJSON_AddStringToObject(r, "orientation", hal.settings.rotation == 0 ? "landscape" : "portrait");
+    cJSON_AddStringToObject(r, "orientation", papercolor::rotation_orientation_name(hal.settings.rotation));
+    cJSON_AddNumberToObject(r, "rotation", hal.settings.rotation);
     cJSON_AddBoolToObject(r, "auto_slideshow", hal.settings.auto_slideshow);
     cJSON_AddNumberToObject(r, "interval_minutes", hal.settings.interval_minutes);
     cJSON_AddBoolToObject(r, "low_power_mode", hal.settings.low_power_mode);
+
+    add_device_capabilities(r);
 
     // EzData connection status
     cJSON_AddBoolToObject(r, "connected", ezdata_is_connected());
@@ -1251,15 +1646,47 @@ static esp_err_t h_photos_display(httpd_req_t *req)
     }
 
     /* Call the local album to display the image */
-    photo_slideshow.displayPhotoByPath(path);
+    if (!photo_slideshow.displayPhotoByPath(path)) {
+        cJSON_Delete(j);
+        return send_error_response(req, 500, "Photo display failed");
+    }
 
     strlcpy(g_dev_state.current_image, name, sizeof(g_dev_state.current_image));
-
-    cJSON_Delete(j);
 
     cJSON *r = cJSON_CreateObject();
     cJSON_AddStringToObject(r, "status", "ok");
     cJSON_AddStringToObject(r, "displaying", name);
+    cJSON_Delete(j);
+    send_json_response(req, r);
+    cJSON_Delete(r);
+    return ESP_OK;
+}
+
+static esp_err_t h_display_calibration(httpd_req_t *req)
+{
+    if (!papercolor_is_max()) {
+        return send_error_response(req, 404, "not found");
+    }
+    const uint8_t *data = papercolor_calibration_data();
+    if (!data) {
+        return send_error_response(req, 404, "not found");
+    }
+    httpd_resp_set_type(req, "application/octet-stream");
+    return httpd_resp_send(req, (const char *)data, DISPLAY_CALIBRATION_SIZE);
+}
+
+static esp_err_t h_device_status(httpd_req_t *req)
+{
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddStringToObject(r, "status", "ok");
+    cJSON_AddBoolToObject(r, "refreshing", hal.runtime_refreshing);
+    cJSON_AddStringToObject(r, "event", hal.runtime_event);
+    cJSON_AddStringToObject(r, "error", hal.runtime_error);
+    bool prompt_sound = true;
+    hal.settingsLock();
+    prompt_sound = hal.settings.prompt_sound;
+    hal.settingsUnlock();
+    cJSON_AddBoolToObject(r, "prompt_sound", prompt_sound);
     send_json_response(req, r);
     cJSON_Delete(r);
     return ESP_OK;
@@ -1269,6 +1696,9 @@ static esp_err_t h_photos_display(httpd_req_t *req)
 static esp_err_t send_builtin_index(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    httpd_resp_set_hdr(req, "Pragma", "no-cache");
+    httpd_resp_set_hdr(req, "Expires", "0");
 #if APP_ASSETS_USE_EMBEDDED
     size_t len = (size_t)(_binary_index_html_end - _binary_index_html_start);
     return httpd_resp_send(req, _binary_index_html_start, len);
@@ -1364,6 +1794,7 @@ static const httpd_uri_t routes[] = {
     {"/api/wifi/config", HTTP_POST, h_wifi_config},
     {"/api/wifi/status", HTTP_GET, h_wifi_status},
     {"/api/device/ready", HTTP_GET, h_device_ready},
+    {"/api/device/status", HTTP_GET, h_device_status},
     {"/api/wifi/disconnect", HTTP_POST, h_wifi_disconnect},
     {"/api/photos/list", HTTP_GET, h_photos_list},
     {"/api/photos/upload", HTTP_POST, h_photos_upload},
@@ -1375,6 +1806,7 @@ static const httpd_uri_t routes[] = {
     {"/api/mode/mode_2/config", HTTP_GET, h_mode2_cfg_get},
     {"/api/mode/mode_2/config", HTTP_POST, h_mode_cfg_set},
     {"/api/mode/switch", HTTP_POST, h_mode_switch},
+    {"/api/display/calibration.bin", HTTP_GET, h_display_calibration},
     {"/data/*", HTTP_GET, h_data_serve},
     {"/api/photos/display", HTTP_POST, h_photos_display},
     {"/api/system/reset", HTTP_POST, h_system_reset},
@@ -1419,7 +1851,7 @@ esp_err_t app_server_init(void)
 
     /* HTTP server */
     httpd_config_t hc   = HTTPD_DEFAULT_CONFIG();
-    hc.max_uri_handlers = 20;
+    hc.max_uri_handlers = 24;
     hc.stack_size       = 1024 * 20;
     hc.lru_purge_enable = true;
     hc.uri_match_fn     = httpd_uri_match_wildcard;
@@ -1456,10 +1888,10 @@ esp_err_t app_server_init(void)
             cstring_copy(device_name, hal.settings.device_name, sizeof(device_name));
             hal.settingsUnlock();
             if (!device_name[0]) {
-                cstring_copy(device_name, "papercolor", sizeof(device_name));
+                cstring_copy(device_name, papercolor_default_device_name(), sizeof(device_name));
             }
             mdns_hostname_set(device_name);
-            mdns_instance_name_set("PaperColor - Config Panel");
+            mdns_instance_name_set(papercolor_is_max() ? "PaperColor Max - Config Panel" : "PaperColor - Config Panel");
             /* Advertise an HTTP service so Bonjour-aware clients (Finder's
              * Network sidebar, dns-sd -B _http._tcp, etc.) discover the
              * device without needing to know its hostname. */
@@ -1516,7 +1948,7 @@ device_state_t app_server_get_state(void)
 mode1_config_t app_server_get_mode1_config(void)
 {
     mode1_config_t c;
-    strlcpy(c.orientation, hal.settings.rotation == 0 ? "landscape" : "portrait", sizeof(c.orientation));
+    strlcpy(c.orientation, papercolor::rotation_orientation_name(hal.settings.rotation), sizeof(c.orientation));
     c.auto_slideshow   = hal.settings.auto_slideshow;
     c.interval_minutes = hal.settings.interval_minutes;
     c.low_power_mode   = hal.settings.low_power_mode;
