@@ -187,7 +187,7 @@ bool max_spa_init()
         c.c20        = (int16_t)(((uint16_t)b[12] << 8) | b[13]);
         c.c21        = (int16_t)(((uint16_t)b[14] << 8) | b[15]);
         c.c30        = (int16_t)(((uint16_t)b[16] << 8) | b[17]);
-        c.c31        = sext12(((b[18] & 0x0F) << 8) | b[19]);
+        c.c31        = sext12(((int32_t)b[18] << 4) | (b[19] >> 4));
         c.c40        = sext12(((b[19] & 0x0F) << 8) | b[20]);
         const bool blank =
             (c.c0 == 0 && c.c1 == 0 && c.c00 == 0 && c.c10 == 0) || (b[0] == 0xFF && b[1] == 0xFF && b[2] == 0xFF);
@@ -237,9 +237,8 @@ bool max_spa_measure(uint8_t ctrl, uint8_t ready_bit, uint32_t wait_ms)
         if (waited >= wait_ms) break;
         vTaskDelay(pdMS_TO_TICKS(5));
     }
-    /* This SPA06-003 sample never raises TMP_RDY/PRS_RDY; mirror FactoryTest and
-     * wait out the datasheet measurement time before reading the result registers. */
-    vTaskDelay(pdMS_TO_TICKS(wait_ms));
+    /* This SPA06-003 sample never raises TMP_RDY/PRS_RDY; the polling loop above
+     * already waited out the datasheet measurement time before reading the result registers. */
     return true;
 }
 
