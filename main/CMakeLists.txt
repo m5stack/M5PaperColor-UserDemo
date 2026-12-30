@@ -9,9 +9,11 @@ idf_component_register(
         "hal/ezdata/hal_ezdata.cpp"
         "hal/wifi/hal_wifi.cpp"
         "hal/hal.cpp"
+        "hal/papercolor_model.cpp"
         "apps/local_photo_slideshow/local_photo_slideshow.cpp"
         "apps/ezdata_photo_push/ezdata_photo_push.cpp"
         "hal/utils/image/image_utils.cpp"
+        "hal/utils/image/epd_calibration.cpp"
         "hal/utils/audio/audio.cpp"
         "hal/utils/dns_server/dns_server.c"
     INCLUDE_DIRS
@@ -36,7 +38,8 @@ idf_component_register(
         esp-tls
         json
         mqtt
-
+    EMBED_FILES
+        "hal/utils/image/epd_calibration.bin"
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE APP_ASSETS_USE_EMBEDDED=${APP_ASSETS_USE_EMBEDDED})

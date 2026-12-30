@@ -1,6 +1,7 @@
 #include "hal_storage.h"
 #include <errno.h>
 #include <dirent.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "sdkconfig.h"
@@ -8,9 +9,10 @@
 #include "esp_check.h"
 #include "esp_partition.h"
 #include "driver/gpio.h"
-#include "tinyusb.h"
-#include "tinyusb_default_config.h"
-#include "tinyusb_msc.h"
+#include "driver/sdmmc_host.h"
+#include "driver/sdspi_host.h"
+#include "../hal.h"
+#include "../papercolor_model.h"
 #include "sdmmc_cmd.h"
 #include "diskio_impl.h"
 #include "diskio_sdmmc.h"
@@ -18,6 +20,10 @@
 #include "freertos/semphr.h"
 
 static const char *TAG = "hal_storage";
+
+#include "tinyusb.h"
+#include "tinyusb_default_config.h"
+#include "tinyusb_msc.h"
 
 typedef struct {
     bool driver_installed;
@@ -68,27 +74,63 @@ void hal_storage_unlock(void)
     if (s_storage_lock) xSemaphoreGive(s_storage_lock);
 }
 
-void hal_storage_prepare_photo_fs_access(void)
-{
-#if PHOTO_OPS_FORCE_APP_MOUNT
-    storage_mount_to_app();
-#endif
-}
-
 #define SD_SPI_HOST SPI2_HOST
 #define SD_PIN_MOSI GPIO_NUM_13
 #define SD_PIN_MISO GPIO_NUM_14
 #define SD_PIN_SCLK GPIO_NUM_15
 #define SD_PIN_CS   GPIO_NUM_47
+#define BASE_PATH   "/data"
+
+static esp_err_t bus_spi_init_once(void)
+{
+    if (s_spi_bus_inited) return ESP_OK;
+
+    spi_bus_config_t bus_cfg = {
+        .mosi_io_num     = SD_PIN_MOSI,
+        .miso_io_num     = SD_PIN_MISO,
+        .sclk_io_num     = SD_PIN_SCLK,
+        .quadwp_io_num   = -1,
+        .quadhd_io_num   = -1,
+        .max_transfer_sz = 8192,
+    };
+    esp_err_t ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SDSPI_DEFAULT_DMA);
+    if (ret == ESP_OK) {
+        s_spi_bus_inited = true;
+    } else if (ret == ESP_ERR_INVALID_STATE) {
+        s_spi_bus_inited = true;
+        ret              = ESP_OK;
+    }
+    return ret;
+}
+
+static esp_err_t storage_max_sd_power(bool enable)
+{
+    const m5pm1_err_t ret = hal.pm1.gpioSet(M5PM1_GPIO_NUM_0, M5PM1_GPIO_MODE_OUTPUT, enable ? 1 : 0,
+                                            M5PM1_GPIO_PULL_NONE, M5PM1_GPIO_DRIVE_PUSHPULL);
+    return ret == M5PM1_OK ? ESP_OK : ESP_FAIL;
+}
+
+#if PHOTO_OPS_FORCE_APP_MOUNT
+void hal_storage_prepare_photo_fs_access(void)
+{
+    storage_mount_to_app();
+}
+#else
+void hal_storage_prepare_photo_fs_access(void)
+{
+}
+#endif
 
 #define TUSB_DESC_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_MSC_DESC_LEN)
-#define BASE_PATH           "/data"
 
 static char const *string_desc_arr[] = {
     (const char[]){0x09, 0x04}, "M5Stack", "PaperColor", "", "M5Stack PaperColor",
 };
 
-enum { ITF_NUM_MSC = 0, ITF_NUM_TOTAL };
+enum {
+    ITF_NUM_MSC = 0,
+    ITF_NUM_TOTAL,
+};
 enum {
     EDPT_CTRL_OUT = 0x00,
     EDPT_CTRL_IN  = 0x80,
@@ -172,10 +214,12 @@ static esp_err_t install_tinyusb_device_driver(void)
     tusb_cfg.event_cb                     = usb_event_cb;
 
     esp_err_t ret = tinyusb_driver_install(&tusb_cfg);
-    if (ret == ESP_OK) {
-        s_ctx.driver_installed = true;
+    if (ret != ESP_OK) {
+        return ret;
     }
-    return ret;
+
+    s_ctx.driver_installed = true;
+    return ESP_OK;
 }
 
 static esp_err_t uninstall_tinyusb_device_driver(void)
@@ -240,24 +284,65 @@ static void storage_deinit_spiflash(void)
     }
 }
 
-static esp_err_t bus_spi_init_once(void)
+static esp_err_t storage_init_sdmmc_max(sdmmc_card_t **card, sdmmc_host_t *host_out, bool *host_init_out)
 {
-    if (s_spi_bus_inited) return ESP_OK;
+    esp_err_t ret                   = ESP_OK;
+    bool host_init                  = false;
+    sdmmc_card_t *sd_card           = NULL;
+    sdmmc_host_t host               = SDMMC_HOST_DEFAULT();
+    host.max_freq_khz               = SDMMC_FREQ_HIGHSPEED;
+    sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot_config.width               = 1;
+    slot_config.clk                 = GPIO_NUM_7;
+    slot_config.cmd                 = GPIO_NUM_15;
+    slot_config.d0                  = GPIO_NUM_16;
+    slot_config.d1                  = GPIO_NUM_NC;
+    slot_config.d2                  = GPIO_NUM_NC;
+    slot_config.d3                  = GPIO_NUM_NC;
+    slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
 
-    spi_bus_config_t bus_cfg = {
-        .mosi_io_num     = SD_PIN_MOSI,
-        .miso_io_num     = SD_PIN_MISO,
-        .sclk_io_num     = SD_PIN_SCLK,
-        .quadwp_io_num   = -1,
-        .quadhd_io_num   = -1,
-        .max_transfer_sz = 8192,
-    };
-    esp_err_t ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SDSPI_DEFAULT_DMA);
-    if (ret == ESP_OK) {
-        s_spi_bus_inited = true;
-    } else if (ret == ESP_ERR_INVALID_STATE) {
-        s_spi_bus_inited = true;
-        ret              = ESP_OK;
+    ESP_GOTO_ON_ERROR(storage_max_sd_power(true), clean, TAG, "MAX SD power on fail");
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    sd_card = (sdmmc_card_t *)malloc(sizeof(sdmmc_card_t));
+    ESP_GOTO_ON_FALSE(sd_card, ESP_ERR_NO_MEM, clean, TAG, "alloc sdmmc_card_t fail");
+
+    ret = sdmmc_host_init();
+    ESP_GOTO_ON_ERROR(ret, clean, TAG, "sdmmc host init fail");
+    host_init = true;
+    ret       = sdmmc_host_init_slot(host.slot, &slot_config);
+    ESP_GOTO_ON_ERROR(ret, clean, TAG, "sdmmc slot init fail");
+    memset(sd_card, 0, sizeof(*sd_card));
+    ret = sdmmc_card_init(&host, sd_card);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "SD init @ %d kHz failed, retrying at %d kHz", SDMMC_FREQ_HIGHSPEED, SDMMC_FREQ_DEFAULT);
+        sdmmc_host_deinit();
+        host_init         = false;
+        host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+        ret               = sdmmc_host_init();
+        ESP_GOTO_ON_ERROR(ret, clean, TAG, "sdmmc host re-init fail");
+        host_init = true;
+        ret       = sdmmc_host_init_slot(host.slot, &slot_config);
+        ESP_GOTO_ON_ERROR(ret, clean, TAG, "sdmmc slot re-init fail");
+        memset(sd_card, 0, sizeof(*sd_card));
+        ret = sdmmc_card_init(&host, sd_card);
+        ESP_GOTO_ON_ERROR(ret, clean, TAG, "SD card init fail");
+    }
+
+    sdmmc_card_print_info(stdout, sd_card);
+
+    *card          = sd_card;
+    *host_out      = host;
+    *host_init_out = true;
+    return ESP_OK;
+
+clean:
+    if (host_init) {
+        sdmmc_host_deinit();
+    }
+    (void)storage_max_sd_power(false);
+    if (sd_card) {
+        free(sd_card);
     }
     return ret;
 }
@@ -265,6 +350,13 @@ static esp_err_t bus_spi_init_once(void)
 static esp_err_t storage_init_sdmmc(sdmmc_card_t **card, sdmmc_host_t *host_out, bool *host_init_out,
                                     sdspi_dev_handle_t *spi_handle_out, bool *spi_attached_out)
 {
+    if (papercolor_is_max()) {
+        *spi_handle_out   = -1;
+        *spi_attached_out = false;
+        *host_init_out    = false;
+        return storage_init_sdmmc_max(card, host_out, host_init_out);
+    }
+
     esp_err_t ret                 = ESP_OK;
     bool host_init                = false;
     bool spi_attached             = false;
@@ -333,6 +425,21 @@ clean:
 
 static void storage_deinit_sdmmc(void)
 {
+    if (papercolor_is_max()) {
+        if (s_ctx.sd_host_init) {
+            sdmmc_host_deinit();
+            s_ctx.sd_host_init = false;
+        }
+        if (s_ctx.sd_card) {
+            free(s_ctx.sd_card);
+            s_ctx.sd_card = NULL;
+        }
+        s_ctx.sd_spi_attached = false;
+        (void)hal.pm1.gpioSet(M5PM1_GPIO_NUM_0, M5PM1_GPIO_MODE_OUTPUT, 0, M5PM1_GPIO_PULL_NONE,
+                              M5PM1_GPIO_DRIVE_PUSHPULL);
+        return;
+    }
+
     if (s_ctx.sd_spi_attached) {
         sdspi_host_remove_device(s_ctx.sd_spi_handle);
         s_ctx.sd_spi_attached = false;
@@ -439,7 +546,18 @@ esp_err_t hal_storage_init(hal_storage_media_t media)
 {
     hal_storage_lock();
     esp_err_t ret;
-    if (s_ctx.driver_installed || s_ctx.storage_created) {
+    if (s_ctx.storage_created) {
+        if (s_ctx.media == media) {
+            /* Mode switches may re-enter local init while the requested media
+             * is already mounted. Treat this as success instead of forcing the
+             * caller to fall back to another media. */
+            hal_storage_unlock();
+            return ESP_OK;
+        }
+        hal_storage_unlock();
+        return hal_storage_switch(media);
+    }
+    if (s_ctx.driver_installed) {
         ESP_LOGW(TAG, "Storage already initialized");
         ret = ESP_ERR_INVALID_STATE;
     } else {

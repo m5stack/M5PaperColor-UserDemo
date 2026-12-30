@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 #include "hal/hal.h"
+#include "hal/papercolor_model.h"
 #include "apps/ezdata_photo_push/ezdata_blank_image.h"
 #include "hal/utils/daemon_control/daemon_control.h"
 #include "mqtt_client.h"
@@ -26,8 +27,10 @@
 #include "lwip/err.h"
 #include "lwip/sys.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include <cstdio>
+#include <new>
 
 #define DEVICE_ADD_DATA    (100)
 #define DEVICE_MODIFY_DATA (101)
@@ -55,7 +58,7 @@ static std::string _ezdata_mqtt_topic_down;
 static const char *_ezdata_mqtt_host         = "uiflow2.m5stack.com";
 static esp_mqtt_client_handle_t _mqtt_client = nullptr;
 static EventGroupHandle_t _mqtt_event_group  = nullptr;
-static bool _mqtt_is_connected               = false;
+static volatile bool _mqtt_is_connected      = false;
 
 uint32_t _heart_beat_time_count = 0;
 uint32_t _time_count            = 0;
@@ -64,9 +67,26 @@ static const int MQTT_CONNECTED_BIT    = BIT0;
 static const int MQTT_DISCONNECTED_BIT = BIT1;
 
 static std::string _device_token;
-static bool _query_data   = false;
-static int _post_interval = 5;
-static const char *TAG    = "hal_ezdata";
+static bool _query_data                = false;
+static bool _initial_query_in_progress = false;
+static bool _initial_query_completed   = false;
+static bool _pressure_registered       = false;
+static bool _temperature_valid         = false;
+static bool _humidity_valid            = false;
+static bool _temperature_registered    = false;
+static bool _humidity_registered       = false;
+static int _post_interval              = 5;
+static const char *TAG                 = "hal_ezdata";
+
+static std::string _ezdata_api_url(const char *path)
+{
+    return std::string("https://ezdata2.m5stack.com") + path;
+}
+
+static bool _ezdata_network_ready()
+{
+    return hal_wifi::WiFi.isConnected();
+}
 
 std::vector<std::string> g_ezdata_photo_link_list;
 static EventGroupHandle_t g_ezdata_event_group = nullptr;
@@ -74,14 +94,41 @@ static EventGroupHandle_t g_ezdata_event_group = nullptr;
 #define EZDATA_NEW_PHOTO_AVAILABLE_BIT BIT1
 
 static std::string g_latest_photo_url;
+static std::string g_latest_photo_update_time;
 static uint32_t g_latest_photo_ready_at_ms = 0;
 static std::string g_image_record_url;
+static std::string g_image_record_update_time;
 static uint8_t g_image_record_fingerprint        = 0;
 static uint8_t g_image_record_stored_fingerprint = 0;
-static bool g_has_image_record                   = false;
-static bool g_image_record_updated               = false;
+static std::string g_image_record_stored_url;
+static std::string g_image_record_stored_update_time;
+static bool g_has_image_record     = false;
+static bool g_image_record_updated = false;
 
-static constexpr uint16_t MAX_PHOTOS = 200;
+static constexpr uint16_t MAX_PHOTOS          = 200;
+static SemaphoreHandle_t g_ezdata_state_mutex = nullptr;
+static SemaphoreHandle_t g_photo_query_mutex  = nullptr;
+
+struct InitialQueryResult {
+    bool pending = false;
+    std::vector<std::string> photo_links;
+    bool found_image_record = false;
+    std::string image_url;
+    std::string image_update_time;
+    uint8_t image_fingerprint = 0;
+    std::set<std::string> exist_names;
+};
+static InitialQueryResult g_initial_query;
+
+static void _ezdata_state_lock()
+{
+    if (g_ezdata_state_mutex) xSemaphoreTake(g_ezdata_state_mutex, portMAX_DELAY);
+}
+
+static void _ezdata_state_unlock()
+{
+    if (g_ezdata_state_mutex) xSemaphoreGive(g_ezdata_state_mutex);
+}
 
 /* ── Collect the HTTP response body with std::string ── */
 struct HttpResponseBuffer {
@@ -98,6 +145,20 @@ static inline const char *_cjson_get_string(cJSON *obj, const char *key, const c
 {
     cJSON *item = cJSON_GetObjectItem(obj, key);
     return (item && cJSON_IsString(item)) ? item->valuestring : def;
+}
+
+static inline std::string _cjson_get_time_string(cJSON *obj, const char *key)
+{
+    cJSON *item = cJSON_GetObjectItem(obj, key);
+    if (!item) return std::string();
+    if (cJSON_IsString(item)) return item->valuestring ? std::string(item->valuestring) : std::string();
+    if (cJSON_IsNumber(item)) {
+        char buf[32];
+        const long long ms = (long long)item->valuedouble;
+        snprintf(buf, sizeof(buf), "%lld", ms);
+        return std::string(buf);
+    }
+    return std::string();
 }
 
 static inline int _cjson_get_int(cJSON *obj, const char *key, int def = 0)
@@ -171,6 +232,18 @@ static inline uint8_t image_record_fingerprint(const char *update_time, const ch
     return (update_time && update_time[0]) ? timestamp_fingerprint(update_time) : timestamp_fingerprint(url);
 }
 
+// Pending ("not yet displayed") is based on the last committed/stored version, not on the
+// previous in-memory snapshot, so a failed same-version refresh can be re-armed later.
+static inline bool image_record_unpersisted(const std::string &url, const std::string &update_time, uint8_t fingerprint)
+{
+    if (fingerprint != g_image_record_stored_fingerprint) return true;
+    if (!g_image_record_stored_url.empty() &&
+        (url != g_image_record_stored_url || update_time != g_image_record_stored_update_time)) {
+        return true;
+    }
+    return false;
+}
+
 static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
 {
     auto *buf = static_cast<HttpResponseBuffer *>(evt->user_data);
@@ -189,10 +262,11 @@ static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
 static bool _get_device_token()
 {
     _device_token.clear();
+    hal.device_token.clear();
     ESP_LOGI(TAG, "try get device token");
 
-    const char *api_url = "https://ezdata2.m5stack.com/api/v2/device/registerMac";
-    ESP_LOGI(TAG, "api url: %s", api_url);
+    std::string api_url = _ezdata_api_url("/api/v2/device/registerMac");
+    ESP_LOGD(TAG, "request device registration");
 
     /* ====== Build JSON request body ====== */
     std::string json_content;
@@ -204,7 +278,7 @@ static bool _get_device_token()
         snprintf(mac_str, sizeof(mac_str), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
         cJSON *root = cJSON_CreateObject();
-        cJSON_AddStringToObject(root, "deviceType", "papercolor");
+        cJSON_AddStringToObject(root, "deviceType", papercolor_is_max() ? "papercolor-max" : "papercolor");
         cJSON_AddStringToObject(root, "mac", mac_str);
 
         char *raw    = cJSON_PrintUnformatted(root);
@@ -212,13 +286,13 @@ static bool _get_device_token()
         free(raw);  // Memory allocated by cJSON must be freed manually
         cJSON_Delete(root);
     }
-    ESP_LOGI(TAG, "post json:\n%s", json_content.c_str());
+    ESP_LOGD(TAG, "device register body bytes: %u", (unsigned)json_content.size());
 
     /* ====== Configure HTTP client ====== */
     HttpResponseBuffer resp_buf;
 
     esp_http_client_config_t config = {};
-    config.url                      = api_url;
+    config.url                      = api_url.c_str();
     config.method                   = HTTP_METHOD_POST;
     config.event_handler            = _http_event_handler;
     config.user_data                = &resp_buf;
@@ -251,9 +325,9 @@ static bool _get_device_token()
         return false;
     }
 
-    ESP_LOGI(TAG, "get response:\n%s", resp_buf.body.c_str());
+    ESP_LOGD(TAG, "device register response bytes: %u", (unsigned)resp_buf.body.size());
 
-    if (response_code != 200) {
+    if (response_code < 200 || response_code >= 300) {
         return false;
     }
 
@@ -267,8 +341,14 @@ static bool _get_device_token()
     bool ok = false;
     do {
         cJSON *code_item = cJSON_GetObjectItem(doc, "code");
-        if (!code_item || !cJSON_IsNumber(code_item) || code_item->valueint != 200) {
-            ESP_LOGE(TAG, "invalid code: %d", code_item ? code_item->valueint : -1);
+        if (!code_item || !cJSON_IsNumber(code_item)) {
+            ESP_LOGE(TAG, "invalid code: missing");
+            break;
+        }
+        const int code = code_item->valueint;
+        /* Official API: code == 0 means success. Keep legacy code == 200 responses. */
+        if (code != 0 && code != 200) {
+            ESP_LOGE(TAG, "invalid code: %d", code);
             break;
         }
 
@@ -279,7 +359,7 @@ static bool _get_device_token()
         }
 
         _device_token = data_item->valuestring;
-        ESP_LOGI(TAG, "get token: %s", _device_token.c_str());
+        ESP_LOGI(TAG, "device token received");
         hal.device_token = _device_token;
         ok               = true;
     } while (false);
@@ -290,6 +370,24 @@ static bool _get_device_token()
 
 static void ws_send_json(uint8_t request_type, const char *name = "")
 {
+    if (name && strcmp(name, "temperature") == 0 && !_temperature_valid) {
+        return;
+    }
+    if (name && strcmp(name, "humidity") == 0 && !_humidity_valid) {
+        return;
+    }
+    if (name && strcmp(name, "pressure") == 0 && !hal.pressure_valid) {
+        return;
+    }
+    if (!_mqtt_client || !_mqtt_is_connected || !_ezdata_network_ready()) {
+        static uint32_t last_skip_log_ms = 0;
+        const uint32_t now               = millis();
+        if ((uint32_t)(now - last_skip_log_ms) >= 5000u) {
+            last_skip_log_ms = now;
+            ESP_LOGW(TAG, "[MQTT] offline, skip publish request %d", request_type);
+        }
+        return;
+    }
     char val_str[16];
     cJSON *root = cJSON_CreateObject();
 
@@ -312,6 +410,9 @@ static void ws_send_json(uint8_t request_type, const char *name = "")
             } else if (strcmp(name, "humidity") == 0) {
                 snprintf(val_str, sizeof(val_str), "%.2f", hal.humidity);
                 cJSON_AddRawToObject(body, "value", val_str);
+            } else if (strcmp(name, "pressure") == 0 && hal.pressure_valid) {
+                snprintf(val_str, sizeof(val_str), "%.2f", hal.pressure_hpa);
+                cJSON_AddRawToObject(body, "value", val_str);
             }
         }
 
@@ -323,7 +424,7 @@ static void ws_send_json(uint8_t request_type, const char *name = "")
     /* ====== Serialize & publish ====== */
     char *json_str = cJSON_PrintUnformatted(root);
     if (json_str) {
-        ESP_LOGI(TAG, "[Local] post %d: %s", request_type, json_str);
+        ESP_LOGD(TAG, "[Local] post %d (%u bytes)", request_type, (unsigned)strlen(json_str));
 
         esp_mqtt_client_publish(_mqtt_client, _ezdata_mqtt_topic_up.c_str(), json_str,
                                 0,  // len=0 -> auto strlen
@@ -342,7 +443,7 @@ static bool _upload_device_image_file()
         return false;
     }
 
-    const char *url          = "https://ezdata2.m5stack.com/api/v2/device/uploadDeviceFile";
+    std::string url          = _ezdata_api_url("/api/v2/device/uploadDeviceFile");
     const char *boundary     = "----PaperColorEzdataBoundary7MA4YWxkTrZu0gW";
     const char *filename     = "image.jpg";
     const char *content_type = "image/jpeg";
@@ -387,7 +488,7 @@ static bool _upload_device_image_file()
 
     HttpResponseBuffer resp_buf;
     esp_http_client_config_t config = {};
-    config.url                      = url;
+    config.url                      = url.c_str();
     config.method                   = HTTP_METHOD_POST;
     config.event_handler            = _http_event_handler;
     config.user_data                = &resp_buf;
@@ -419,10 +520,11 @@ static bool _upload_device_image_file()
     esp_http_client_cleanup(client);
     ESP_LOGI(TAG, "image upload response code: %d", response_code);
     if (!resp_buf.body.empty()) {
-        ESP_LOGI(TAG, "image upload response: %s", resp_buf.body.c_str());
+        ESP_LOGD(TAG, "image upload response bytes: %u", (unsigned)resp_buf.body.size());
     }
 
-    if (response_code != 200) {
+    if (response_code < 200 || response_code >= 300) {
+        ESP_LOGE(TAG, "image upload HTTP status invalid: %d", response_code);
         return false;
     }
 
@@ -447,100 +549,91 @@ static void onResponse(cJSON *response_doc)
     int code    = _cjson_get_int(response_doc, "code");
     cJSON *body = cJSON_GetObjectItem(response_doc, "body");
 
-    if (!_query_data) {
+    _ezdata_state_lock();
+    const bool query_done = _query_data;
+    _ezdata_state_unlock();
+
+    if (!query_done) {
         /* ====== Query existing data fields ====== */
         if (cmd == DEVICE_QUERY_DATA && code == 200 && body && cJSON_IsArray(body)) {
-            g_ezdata_photo_link_list.clear();
-            bool found_image_record = false;
-            std::string latest_image_url;
-            uint8_t latest_image_fingerprint        = 0;
-            std::vector<std::string> required_names = {"temperature", "humidity", "image"};
-            std::set<std::string> existNames;
-
+            InitialQueryResult pending;
             cJSON *item = nullptr;
             cJSON_ArrayForEach(item, body)
             {
-                const char *n           = _cjson_get_string(item, "name");
-                const char *value       = _cjson_get_string(item, "value");
-                const char *update_time = _cjson_get_string(item, "updateTime");
-                if (n[0]) existNames.insert(n);
-                if (_is_supported_image_url(value) && g_ezdata_photo_link_list.size() < MAX_PHOTOS) {
-                    g_ezdata_photo_link_list.push_back(std::string(value));
+                const char *n                 = _cjson_get_string(item, "name");
+                const char *value             = _cjson_get_string(item, "value");
+                const std::string update_time = _cjson_get_time_string(item, "updateTime");
+                if (n[0]) pending.exist_names.insert(n);
+                if (_is_supported_image_url(value) && pending.photo_links.size() < MAX_PHOTOS) {
+                    pending.photo_links.push_back(std::string(value));
                 }
                 if (n[0] && strcmp(n, "image") == 0 && _is_supported_image_url(value)) {
-                    found_image_record       = true;
-                    latest_image_url         = value;
-                    latest_image_fingerprint = image_record_fingerprint(update_time, value);
+                    pending.found_image_record = true;
+                    pending.image_url          = value;
+                    pending.image_update_time  = update_time;
+                    pending.image_fingerprint  = image_record_fingerprint(update_time.c_str(), value);
                 }
             }
 
             printf("existing names:\n");
-            for (const auto &name : existNames) {
+            for (const auto &name : pending.exist_names) {
                 printf(" - %s\n", name.c_str());
             }
 
-            if (found_image_record) {
-                bool had_image_record              = g_has_image_record;
-                std::string previous_image_url     = g_image_record_url;
-                uint8_t previous_image_fingerprint = g_image_record_fingerprint;
-
-                bool image_updated = !had_image_record || latest_image_fingerprint != previous_image_fingerprint ||
-                                     previous_image_url != latest_image_url;
-                g_image_record_url         = latest_image_url;
-                g_image_record_fingerprint = latest_image_fingerprint;
-                g_has_image_record         = true;
-                g_image_record_updated = image_updated && latest_image_fingerprint != g_image_record_stored_fingerprint;
-                ESP_LOGI(TAG, "[EZData] Startup image record: fingerprint=%u, updated=%d, url=%s",
-                         (unsigned)g_image_record_fingerprint, image_updated ? 1 : 0, g_image_record_url.c_str());
+            pending.pending = true;
+            _ezdata_state_lock();
+            if (_initial_query_in_progress) {
+                _ezdata_state_unlock();
+                ESP_LOGW(TAG, "[EZData] initial query response ignored while initial round is running");
+                return;
             }
-
-            for (auto &name : required_names) {
-                if (existNames.find(name) == existNames.end()) {
-                    if (name == "image") {
-                        ESP_LOGI(TAG, "[Local] %s not found, uploading image file", name.c_str());
-                        _upload_device_image_file();
-                    } else {
-                        ESP_LOGI(TAG, "[Local] %s not found, adding default data", name.c_str());
-                        ws_send_json(DEVICE_ADD_DATA, name.c_str());
-                    }
-                }
-            }
-            hal.sht40Read(&hal.temperature, &hal.humidity);
-            ws_send_json(DEVICE_MODIFY_DATA, "temperature");
-            ws_send_json(DEVICE_MODIFY_DATA, "humidity");
-            xEventGroupClearBits(g_ezdata_event_group, EZDATA_PHOTO_LIST_READY_BIT);
-            xEventGroupSetBits(g_ezdata_event_group, EZDATA_PHOTO_LIST_READY_BIT);
+            g_initial_query = std::move(pending);
+            _ezdata_state_unlock();
+        } else {
+            _ezdata_state_lock();
+            _query_data = true;
+            _ezdata_state_unlock();
         }
-        _query_data = true;
+        /* Sensor sampling and upload are deferred to the daemon task so the MQTT
+         * callback never blocks on the AHT20/SPA06 conversions. */
     } else {
         /* ====== Query existing data field updates ====== */
         // if (cmd == USER_MODIFY_DATA && code == 200 &&
         //     body && cJSON_IsObject(body))
         if (cmd == DEVICE_QUERY_DATA && code == 200 && body && cJSON_IsArray(body)) {
-            g_ezdata_photo_link_list.clear();
+            std::vector<std::string> photo_links;
+            photo_links.reserve(MAX_PHOTOS);
             bool found_image_record = false;
             std::string latest_image_url;
+            std::string latest_image_update_time;
             uint8_t latest_image_fingerprint = 0;
             cJSON *item                      = nullptr;
             cJSON_ArrayForEach(item, body)
             {
-                if (g_ezdata_photo_link_list.size() >= MAX_PHOTOS) break;
+                if (photo_links.size() >= MAX_PHOTOS) break;
 
-                const char *name        = _cjson_get_string(item, "name");
-                const char *value       = _cjson_get_string(item, "value");
-                const char *update_time = _cjson_get_string(item, "updateTime");
+                const char *name              = _cjson_get_string(item, "name");
+                const char *value             = _cjson_get_string(item, "value");
+                const std::string update_time = _cjson_get_time_string(item, "updateTime");
                 if (_is_supported_image_url(value)) {
-                    g_ezdata_photo_link_list.push_back(std::string(value));
-                    ESP_LOGD(TAG, "[EZData] Photo entry: link=\"%s\"", g_ezdata_photo_link_list.back().c_str());
+                    photo_links.push_back(std::string(value));
+                    ESP_LOGD(TAG, "[EZData] Photo entry found");
                 }
                 if (name[0] && strcmp(name, "image") == 0 && _is_supported_image_url(value)) {
                     found_image_record       = true;
                     latest_image_url         = value;
-                    latest_image_fingerprint = image_record_fingerprint(update_time, value);
+                    latest_image_update_time = update_time;
+                    latest_image_fingerprint = image_record_fingerprint(update_time.c_str(), value);
                 }
             }
 
-            bool image_updated = false;
+            bool image_updated         = false;
+            bool image_pending         = false;
+            bool image_log_present     = false;
+            uint8_t logged_fingerprint = 0;
+            size_t photo_count         = 0;
+            _ezdata_state_lock();
+            g_ezdata_photo_link_list.swap(photo_links);
             if (found_image_record) {
                 bool had_image_record              = g_has_image_record;
                 std::string previous_image_url     = g_image_record_url;
@@ -549,25 +642,39 @@ static void onResponse(cJSON *response_doc)
                 image_updated = !had_image_record || latest_image_fingerprint != previous_image_fingerprint ||
                                 previous_image_url != latest_image_url;
                 g_image_record_url         = latest_image_url;
+                g_image_record_update_time = latest_image_update_time;
                 g_image_record_fingerprint = latest_image_fingerprint;
                 g_has_image_record         = true;
-                g_image_record_updated = image_updated && latest_image_fingerprint != g_image_record_stored_fingerprint;
-                ESP_LOGI(TAG, "[EZData] Image record: fingerprint=%u, updated=%d, url=%s",
-                         (unsigned)g_image_record_fingerprint, image_updated ? 1 : 0, g_image_record_url.c_str());
+                g_image_record_updated =
+                    image_record_unpersisted(latest_image_url, latest_image_update_time, latest_image_fingerprint);
+                image_pending      = g_image_record_updated;
+                logged_fingerprint = g_image_record_fingerprint;
+                image_log_present  = true;
+            }
+            photo_count = g_ezdata_photo_link_list.size();
+            xEventGroupClearBits(g_ezdata_event_group, EZDATA_PHOTO_LIST_READY_BIT);
+            xEventGroupSetBits(g_ezdata_event_group, EZDATA_PHOTO_LIST_READY_BIT);
+            _ezdata_state_unlock();
+
+            if (image_log_present) {
+                ESP_LOGI(TAG, "[EZData] Image record: fingerprint=%u, changed=%d, pending=%d",
+                         (unsigned)logged_fingerprint, image_updated ? 1 : 0, image_pending ? 1 : 0);
             } else {
                 ESP_LOGW(TAG, "[EZData] Image record missing in query, keep last known state");
             }
-
-            xEventGroupClearBits(g_ezdata_event_group, EZDATA_PHOTO_LIST_READY_BIT);
-            xEventGroupSetBits(g_ezdata_event_group, EZDATA_PHOTO_LIST_READY_BIT);
-            ESP_LOGI(TAG, "[EZData] Total photos found: %d / max %d", (int)g_ezdata_photo_link_list.size(), MAX_PHOTOS);
+            ESP_LOGI(TAG, "[EZData] Total photos found: %d / max %d", (int)photo_count, MAX_PHOTOS);
         } else if (cmd == USER_ADD_DATA && code == 200 && body && cJSON_IsObject(body)) {
-            const char *value = _cjson_get_string(body, "value");
+            const char *value             = _cjson_get_string(body, "value");
+            const std::string update_time = _cjson_get_time_string(body, "updateTime");
             if (_is_supported_image_url(value)) {
-                g_latest_photo_url         = value;
+                std::string latest_photo(value);
+                _ezdata_state_lock();
+                g_latest_photo_url         = latest_photo;
+                g_latest_photo_update_time = update_time;
                 g_latest_photo_ready_at_ms = millis() + 100;
                 xEventGroupClearBits(g_ezdata_event_group, EZDATA_NEW_PHOTO_AVAILABLE_BIT);
-                ESP_LOGI(TAG, "[EZData] New photo queued: %s", g_latest_photo_url.c_str());
+                _ezdata_state_unlock();
+                ESP_LOGI(TAG, "[EZData] New photo queued");
             }
         }
     }
@@ -596,7 +703,8 @@ static void _mqtt_event_handler(void *arg, esp_event_base_t base, int32_t event_
             break;
 
         case MQTT_EVENT_DISCONNECTED:
-            _mqtt_is_connected = false;
+            _mqtt_is_connected   = false;
+            hal.ezdata_connected = false;
             ESP_LOGW(TAG, "mqtt client disconnected");
             xEventGroupSetBits(_mqtt_event_group, MQTT_DISCONNECTED_BIT);
             break;
@@ -640,8 +748,8 @@ static bool _connect_ezdata_mqtt()
     }
     client_id += "ez";
 
-    ESP_LOGI(TAG, "[ezdata] username:  %s", _device_token.c_str());
-    ESP_LOGI(TAG, "[ezdata] client_id: %s", client_id.c_str());
+    ESP_LOGD(TAG, "[ezdata] username: <redacted>");
+    ESP_LOGI(TAG, "[ezdata] client_id: <redacted> (len=%u)", (unsigned)client_id.size());
 
     /* ====== Create EventGroup ====== */
     if (!_mqtt_event_group) {
@@ -722,8 +830,7 @@ static bool _setup_ezdata_mqtt()
     _ezdata_mqtt_topic_up   = "$ezdata/" + hal.device_token + "/up";
     _ezdata_mqtt_topic_down = "$ezdata/" + hal.device_token + "/down";
 
-    ESP_LOGI(TAG, "[ezdata] topic up:   %s", _ezdata_mqtt_topic_up.c_str());
-    ESP_LOGI(TAG, "[ezdata] topic down: %s", _ezdata_mqtt_topic_down.c_str());
+    ESP_LOGD(TAG, "[ezdata] topics ready");
 
     /* ====== Subscribe down topic ====== */
     int msg_id = esp_mqtt_client_subscribe(_mqtt_client, _ezdata_mqtt_topic_down.c_str(),
@@ -737,18 +844,85 @@ static bool _setup_ezdata_mqtt()
     return true;
 }
 
+static void _sample_environment_values()
+{
+    hal.sensorLock();
+    const bool temp_hum_ok = hal.sht40Read(&hal.temperature, &hal.humidity);
+    _temperature_valid     = temp_hum_ok;
+    _humidity_valid        = temp_hum_ok;
+    if (papercolor_is_max()) {
+        float pressure_hpa = 0.0f;
+        if (hal.pressureRead(&pressure_hpa)) {
+            hal.pressure_hpa   = pressure_hpa;
+            hal.pressure_valid = true;
+        } else {
+            hal.pressure_valid = false;
+        }
+    }
+    hal.sensorUnlock();
+}
+
 static void _upload_papercolor_temp_hum()
 {
-    hal.sht40Read(&hal.temperature, &hal.humidity);
+    _sample_environment_values();
     _time_count            = millis();
     _heart_beat_time_count = millis();
-    ws_send_json(DEVICE_MODIFY_DATA, "temperature");
-    ws_send_json(DEVICE_MODIFY_DATA, "humidity");
+    if (_temperature_valid) {
+        bool need_register = false;
+        _ezdata_state_lock();
+        if (!_temperature_registered) {
+            _temperature_registered = true;
+            need_register           = true;
+        }
+        _ezdata_state_unlock();
+        if (need_register) {
+            ws_send_json(DEVICE_ADD_DATA, "temperature");
+        }
+        ws_send_json(DEVICE_MODIFY_DATA, "temperature");
+    }
+    if (_humidity_valid) {
+        bool need_register = false;
+        _ezdata_state_lock();
+        if (!_humidity_registered) {
+            _humidity_registered = true;
+            need_register        = true;
+        }
+        _ezdata_state_unlock();
+        if (need_register) {
+            ws_send_json(DEVICE_ADD_DATA, "humidity");
+        }
+        ws_send_json(DEVICE_MODIFY_DATA, "humidity");
+    }
+    if (papercolor_is_max() && hal.pressure_valid) {
+        bool need_register = false;
+        _ezdata_state_lock();
+        if (!_pressure_registered) {
+            _pressure_registered = true;
+            need_register        = true;
+        }
+        _ezdata_state_unlock();
+        if (need_register) {
+            ws_send_json(DEVICE_ADD_DATA, "pressure");
+        }
+        ws_send_json(DEVICE_MODIFY_DATA, "pressure");
+    }
 }
 
 bool getImageFileLinkList()
 {
-    if (!g_ezdata_event_group) {
+    if (!g_ezdata_event_group || !g_photo_query_mutex) {
+        return false;
+    }
+    if (xSemaphoreTake(g_photo_query_mutex, pdMS_TO_TICKS(6000)) != pdTRUE) {
+        ESP_LOGW(TAG, "[EZData] photo list query re-entry skipped");
+        return false;
+    }
+
+    _ezdata_state_lock();
+    const bool ready_for_query = _query_data && !_initial_query_in_progress;
+    _ezdata_state_unlock();
+    if (!ready_for_query) {
+        xSemaphoreGive(g_photo_query_mutex);
         return false;
     }
 
@@ -763,10 +937,84 @@ bool getImageFileLinkList()
                                            pdMS_TO_TICKS(5000)           // Timeout 5000ms
     );
 
-    if (bits & EZDATA_PHOTO_LIST_READY_BIT) {
-        return true;
-    } else {
-        return false;
+    xSemaphoreGive(g_photo_query_mutex);
+    return (bits & EZDATA_PHOTO_LIST_READY_BIT) != 0;
+}
+
+static void _finish_initial_query_round(const InitialQueryResult &q)
+{
+    _sample_environment_values();
+    _time_count            = millis();
+    _heart_beat_time_count = millis();
+
+    const bool temp_known = q.exist_names.find("temperature") != q.exist_names.end();
+    const bool hum_known  = q.exist_names.find("humidity") != q.exist_names.end();
+    if (!temp_known) {
+        ESP_LOGI(TAG, "[Local] temperature not found, adding default data");
+        if (_temperature_valid) {
+            ws_send_json(DEVICE_ADD_DATA, "temperature");
+        }
+    }
+    if (!hum_known) {
+        ESP_LOGI(TAG, "[Local] humidity not found, adding default data");
+        if (_humidity_valid) {
+            ws_send_json(DEVICE_ADD_DATA, "humidity");
+        }
+    }
+    if (q.exist_names.find("image") == q.exist_names.end()) {
+        ESP_LOGI(TAG, "[Local] image not found, uploading image file");
+        _upload_device_image_file();
+    }
+
+    if (_temperature_valid) {
+        ws_send_json(DEVICE_MODIFY_DATA, "temperature");
+    }
+    if (_humidity_valid) {
+        ws_send_json(DEVICE_MODIFY_DATA, "humidity");
+    }
+    const bool pressure_field_known = q.exist_names.find("pressure") != q.exist_names.end();
+    const bool pressure_valid_now   = papercolor_is_max() && hal.pressure_valid;
+    if (pressure_valid_now) {
+        if (!pressure_field_known) {
+            ws_send_json(DEVICE_ADD_DATA, "pressure");
+        }
+        ws_send_json(DEVICE_MODIFY_DATA, "pressure");
+    }
+
+    bool image_updated     = false;
+    bool image_pending     = false;
+    bool image_log_present = false;
+    _ezdata_state_lock();
+    if (q.found_image_record) {
+        bool had_image_record              = g_has_image_record;
+        std::string previous_image_url     = g_image_record_url;
+        uint8_t previous_image_fingerprint = g_image_record_fingerprint;
+        image_updated =
+            !had_image_record || q.image_fingerprint != previous_image_fingerprint || previous_image_url != q.image_url;
+        g_image_record_url         = q.image_url;
+        g_image_record_update_time = q.image_update_time;
+        g_image_record_fingerprint = q.image_fingerprint;
+        g_has_image_record         = true;
+        g_image_record_updated     = image_record_unpersisted(q.image_url, q.image_update_time, q.image_fingerprint);
+        image_pending              = g_image_record_updated;
+        image_log_present          = true;
+    }
+    g_ezdata_photo_link_list = q.photo_links;
+    if (papercolor_is_max()) {
+        _pressure_registered = pressure_field_known || pressure_valid_now;
+    }
+    _temperature_registered    = temp_known || _temperature_valid;
+    _humidity_registered       = hum_known || _humidity_valid;
+    _query_data                = true;
+    _initial_query_in_progress = false;
+    _initial_query_completed   = true;
+    /* The initial list is published directly here; leave READY_BIT unset so a
+     * later getImageFileLinkList() cannot observe a stale completion bit. */
+    _ezdata_state_unlock();
+
+    if (image_log_present) {
+        ESP_LOGI(TAG, "[EZData] Startup image record: fingerprint=%u, changed=%d, pending=%d",
+                 (unsigned)q.image_fingerprint, image_updated ? 1 : 0, image_pending ? 1 : 0);
     }
 }
 
@@ -783,13 +1031,16 @@ static void _ezdata_daemon(void *param)
 
     _daemon_control      = new EzdataDaemonControl_t;
     g_ezdata_event_group = xEventGroupCreate();
+    g_ezdata_state_mutex = xSemaphoreCreateMutex();
+    g_photo_query_mutex  = xSemaphoreCreateMutex();
+    g_initial_query      = InitialQueryResult();
     // Check token
     while (1) {
         if (_daemon_should_stop) {
             ESP_LOGI(TAG, "daemon stop requested before token ready");
             break;
         }
-        if (!hal_wifi::WiFi.isConnected()) {
+        if (!_ezdata_network_ready()) {
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
@@ -811,7 +1062,7 @@ static void _ezdata_daemon(void *param)
                 break;
             }
 
-            if (!hal_wifi::WiFi.isConnected()) {
+            if (!_ezdata_network_ready()) {
                 if (_mqtt_is_connected) {
                     _mqtt_is_connected   = false;
                     hal.ezdata_connected = false;
@@ -830,9 +1081,25 @@ static void _ezdata_daemon(void *param)
 
                 ESP_LOGI(TAG, "login successful");
                 hal.ezdata_connected = true;
+                _time_count          = millis() - (uint32_t)_post_interval * 1000u;
                 ws_send_json(DEVICE_QUERY_DATA, "");
             } else {
-                if (_query_data) {
+                InitialQueryResult initial;
+                bool has_initial = false;
+                bool query_ready = false;
+                _ezdata_state_lock();
+                if (g_initial_query.pending) {
+                    initial                    = std::move(g_initial_query);
+                    g_initial_query            = InitialQueryResult();
+                    has_initial                = true;
+                    _initial_query_in_progress = true;
+                } else {
+                    query_ready = _query_data;
+                }
+                _ezdata_state_unlock();
+                if (has_initial) {
+                    _finish_initial_query_round(initial);
+                } else if (query_ready) {
                     if (millis() - _time_count > _post_interval * 1000) {
                         _upload_papercolor_temp_hum();
                         getImageFileLinkList();
@@ -866,6 +1133,17 @@ static void _ezdata_daemon(void *param)
         vEventGroupDelete(g_ezdata_event_group);
         g_ezdata_event_group = nullptr;
     }
+    _ezdata_state_lock();
+    g_initial_query = InitialQueryResult();
+    _ezdata_state_unlock();
+    if (g_ezdata_state_mutex) {
+        vSemaphoreDelete(g_ezdata_state_mutex);
+        g_ezdata_state_mutex = nullptr;
+    }
+    if (g_photo_query_mutex) {
+        vSemaphoreDelete(g_photo_query_mutex);
+        g_photo_query_mutex = nullptr;
+    }
 
     // Clean up daemon control
     if (_daemon_control) {
@@ -877,8 +1155,15 @@ static void _ezdata_daemon(void *param)
     _mqtt_is_connected = false;
     _device_token.clear();
     hal.device_token.clear();
-    hal.ezdata_connected = false;
-    _query_data          = false;
+    hal.ezdata_connected       = false;
+    _query_data                = false;
+    _initial_query_in_progress = false;
+    _initial_query_completed   = false;
+    _pressure_registered       = false;
+    _temperature_valid         = false;
+    _humidity_valid            = false;
+    _temperature_registered    = false;
+    _humidity_registered       = false;
     g_ezdata_photo_link_list.clear();
     _ezdata_mqtt_topic_up.clear();
     _ezdata_mqtt_topic_down.clear();
@@ -892,13 +1177,30 @@ void ezdata_init()
 {
     ESP_LOGI(TAG, "ezdata init");
 
-    hal.rx8130RamRead(3, &g_image_record_stored_fingerprint);
-    g_image_record_fingerprint = g_image_record_stored_fingerprint;
+    uint8_t stored_fingerprint = 0;
+    hal.rx8130RamRead(3, &stored_fingerprint);
+    _ezdata_state_lock();
+    _query_data                       = false;
+    _initial_query_in_progress        = false;
+    _initial_query_completed          = false;
+    _pressure_registered              = false;
+    _temperature_valid                = false;
+    _humidity_valid                   = false;
+    _temperature_registered           = false;
+    _humidity_registered              = false;
+    g_image_record_stored_fingerprint = stored_fingerprint;
+    g_image_record_stored_url.clear();
+    g_image_record_stored_update_time.clear();
+    g_image_record_fingerprint = stored_fingerprint;
     g_image_record_updated     = false;
     g_has_image_record         = false;
     g_image_record_url.clear();
+    g_image_record_update_time.clear();
     g_latest_photo_url.clear();
+    g_latest_photo_update_time.clear();
     g_latest_photo_ready_at_ms = 0;
+    _ezdata_state_unlock();
+    hal.pressure_valid = false;
 
     // If it was already initialized before, clean it up first
     if (_daemon_task_handle != nullptr) {
@@ -954,6 +1256,17 @@ void ezdata_deinit()
             vEventGroupDelete(g_ezdata_event_group);
             g_ezdata_event_group = nullptr;
         }
+        _ezdata_state_lock();
+        g_initial_query = InitialQueryResult();
+        _ezdata_state_unlock();
+        if (g_ezdata_state_mutex) {
+            vSemaphoreDelete(g_ezdata_state_mutex);
+            g_ezdata_state_mutex = nullptr;
+        }
+        if (g_photo_query_mutex) {
+            vSemaphoreDelete(g_photo_query_mutex);
+            g_photo_query_mutex = nullptr;
+        }
         if (_daemon_control) {
             delete _daemon_control;
             _daemon_control = nullptr;
@@ -961,8 +1274,15 @@ void ezdata_deinit()
         _mqtt_is_connected = false;
         _device_token.clear();
         hal.device_token.clear();
-        hal.ezdata_connected = false;
-        _query_data          = false;
+        hal.ezdata_connected       = false;
+        _query_data                = false;
+        _initial_query_in_progress = false;
+        _initial_query_completed   = false;
+        _pressure_registered       = false;
+        _temperature_valid         = false;
+        _humidity_valid            = false;
+        _temperature_registered    = false;
+        _humidity_registered       = false;
         g_ezdata_photo_link_list.clear();
         _ezdata_mqtt_topic_up.clear();
         _ezdata_mqtt_topic_down.clear();
@@ -974,7 +1294,15 @@ void ezdata_deinit()
 
 bool ezdata_is_connected()
 {
-    return _mqtt_is_connected && !_device_token.empty();
+    return _mqtt_is_connected && !_device_token.empty() && _ezdata_network_ready();
+}
+
+bool ezdata_initial_query_completed()
+{
+    _ezdata_state_lock();
+    const bool completed = _initial_query_completed;
+    _ezdata_state_unlock();
+    return completed;
 }
 
 typedef struct {
@@ -1078,17 +1406,20 @@ esp_err_t ezdata_fetch_photo(int index, uint8_t **out_data, size_t *out_len, siz
     *out_data = nullptr;
     *out_len  = 0;
 
+    _ezdata_state_lock();
     if (g_ezdata_photo_link_list.empty()) {
+        _ezdata_state_unlock();
         ESP_LOGE(TAG, "[Photo] List is empty");
         return ESP_ERR_NOT_FOUND;
     }
 
     /* ---------- Wrap index ---------- */
-    int count              = (int)g_ezdata_photo_link_list.size();
-    int actual             = ((index % count) + count) % count;
-    const std::string &url = g_ezdata_photo_link_list[actual];
+    int count       = (int)g_ezdata_photo_link_list.size();
+    int actual      = ((index % count) + count) % count;
+    std::string url = g_ezdata_photo_link_list[actual];
+    _ezdata_state_unlock();
 
-    ESP_LOGI(TAG, "[Photo] Fetching [%d]->[%d/%d]: %s", index, actual, count, url.c_str());
+    ESP_LOGI(TAG, "[Photo] Fetching [%d]->[%d/%d]", index, actual, count);
 
     /* ---------- Initialize PSRAM buffer ---------- */
     PsramImageBuffer img_buf = {};
@@ -1102,7 +1433,9 @@ esp_err_t ezdata_fetch_photo(int index, uint8_t **out_data, size_t *out_len, siz
     config.timeout_ms               = 30000;     // Allow a longer timeout for large images
     config.buffer_size              = 8 * 1024;  // Receive chunk size 8KB
     config.buffer_size_tx           = 1024;
-    config.crt_bundle_attach        = esp_crt_bundle_attach;
+    if (strncasecmp(config.url, "https://", 8) == 0) {
+        config.crt_bundle_attach = esp_crt_bundle_attach;
+    }
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) {
@@ -1147,7 +1480,7 @@ esp_err_t ezdata_fetch_photo(int index, uint8_t **out_data, size_t *out_len, siz
     *out_data = img_buf.buf;
     *out_len  = img_buf.len;
 
-    ESP_LOGI(TAG, "[Photo] [%d] OK, %u bytes in PSRAM (free PSRAM: %u KB)", actual, (unsigned)img_buf.len,
+    ESP_LOGD(TAG, "[Photo] [%d] OK, %u bytes in PSRAM (free PSRAM: %u KB)", actual, (unsigned)img_buf.len,
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 
     return ESP_OK;
@@ -1164,7 +1497,7 @@ esp_err_t ezdata_fetch_photo_by_url(const char *url, uint8_t **out_data, size_t 
         return ESP_ERR_INVALID_ARG;
     }
 
-    ESP_LOGI(TAG, "[Photo] Fetching by URL: %s", url);
+    ESP_LOGI(TAG, "[Photo] Fetching by URL");
 
     PsramImageBuffer img_buf = {};
     img_buf.max_size         = max_size > 0 ? max_size : (2 * 1024 * 1024);
@@ -1176,7 +1509,9 @@ esp_err_t ezdata_fetch_photo_by_url(const char *url, uint8_t **out_data, size_t 
     config.timeout_ms               = 30000;
     config.buffer_size              = 8 * 1024;
     config.buffer_size_tx           = 1024;
-    config.crt_bundle_attach        = esp_crt_bundle_attach;
+    if (strncasecmp(config.url, "https://", 8) == 0) {
+        config.crt_bundle_attach = esp_crt_bundle_attach;
+    }
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) {
@@ -1221,61 +1556,471 @@ esp_err_t ezdata_fetch_photo_by_url(const char *url, uint8_t **out_data, size_t 
     return ESP_OK;
 }
 
+struct StreamOpenContext {
+    std::string location;
+    bool chunked_header        = false;
+    bool has_content_length    = false;
+    int64_t content_length_hdr = -1;
+};
+
+struct ezdata_photo_stream {
+    esp_http_client_handle_t client = nullptr;
+    size_t max_size                 = 0;
+    size_t received                 = 0;
+    int64_t content_length          = -1;
+    bool chunked                    = false;
+    bool eof                        = false;
+    bool failed                     = false;
+    bool verified                   = false;
+};
+
+static bool _contains_ci(const char *haystack, const char *needle)
+{
+    if (!haystack || !needle || !needle[0]) return false;
+    const size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] && _ascii_lower(p[i]) == _ascii_lower(needle[i])) ++i;
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static esp_err_t _stream_http_event_handler(esp_http_client_event_t *evt)
+{
+    auto *ctx = static_cast<StreamOpenContext *>(evt->user_data);
+    if (ctx && evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key && evt->header_value) {
+        if (strcasecmp(evt->header_key, "Location") == 0) {
+            ctx->location = evt->header_value;
+        } else if (strcasecmp(evt->header_key, "Transfer-Encoding") == 0) {
+            if (_contains_ci(evt->header_value, "chunked")) ctx->chunked_header = true;
+        } else if (strcasecmp(evt->header_key, "Content-Length") == 0) {
+            char *end     = nullptr;
+            long long val = strtoll(evt->header_value, &end, 10);
+            if (end != evt->header_value && val >= 0) {
+                ctx->has_content_length = true;
+                ctx->content_length_hdr = (int64_t)val;
+            }
+        }
+    }
+    return ESP_OK;
+}
+
+static bool _url_has_scheme(const std::string &url, const char *scheme)
+{
+    const size_t n = strlen(scheme);
+    return url.size() >= n && strncasecmp(url.c_str(), scheme, n) == 0;
+}
+
+static bool _resolve_redirect_url(const std::string &base, const std::string &location, std::string *out)
+{
+    if (!out || location.empty()) return false;
+    if (_url_has_scheme(location, "http://") || _url_has_scheme(location, "https://")) {
+        if (_url_has_scheme(base, "https://") && _url_has_scheme(location, "http://")) return false;
+        *out = location;
+        return true;
+    }
+    const size_t scheme_end = base.find("://");
+    if (scheme_end == std::string::npos) return false;
+    const std::string scheme = base.substr(0, scheme_end + 3);
+    if (location.compare(0, 2, "//") == 0) {
+        *out = base.substr(0, scheme_end) + ":" + location;
+        return true;
+    }
+    const size_t auth_start = scheme_end + 3;
+    const size_t auth_end   = base.find_first_of("/?#", auth_start);
+    const std::string authority =
+        base.substr(auth_start, auth_end == std::string::npos ? std::string::npos : auth_end - auth_start);
+    if (authority.empty()) return false;
+    if (location[0] == '/') {
+        *out = scheme + authority + location;
+        return true;
+    }
+    std::string base_path;
+    if (auth_end != std::string::npos && base[auth_end] == '/') {
+        const size_t path_end = base.find_first_of("?#", auth_end);
+        base_path = base.substr(auth_end, path_end == std::string::npos ? std::string::npos : path_end - auth_end);
+    }
+    if (base_path.empty()) base_path = "/";
+    const size_t slash    = base_path.rfind('/');
+    const std::string dir = (slash == std::string::npos) ? "/" : base_path.substr(0, slash + 1);
+    *out                  = scheme + authority + dir + location;
+    return true;
+}
+
+static esp_err_t _stream_open_url_internal(const char *url, size_t max_size, ezdata_photo_stream_handle_t *out_stream)
+{
+    if (!url || !url[0] || !out_stream || max_size == 0) return ESP_ERR_INVALID_ARG;
+    *out_stream = nullptr;
+    if (!_ezdata_network_ready()) return ESP_ERR_INVALID_STATE;
+
+    std::string current_url(url);
+    if (!_url_has_scheme(current_url, "http://") && !_url_has_scheme(current_url, "https://")) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_http_client_handle_t client = nullptr;
+    StreamOpenContext open_ctx;
+    int64_t content_len = -1;
+
+    for (int redirects = 0; redirects <= 4; ++redirects) {
+        open_ctx                        = StreamOpenContext();
+        esp_http_client_config_t config = {};
+        config.url                      = current_url.c_str();
+        config.method                   = HTTP_METHOD_GET;
+        config.timeout_ms               = 15000;
+        config.buffer_size              = 8 * 1024;
+        config.buffer_size_tx           = 1024;
+        config.event_handler            = _stream_http_event_handler;
+        config.user_data                = &open_ctx;
+        if (_url_has_scheme(current_url, "https://")) {
+            config.crt_bundle_attach = esp_crt_bundle_attach;
+        }
+        client = esp_http_client_init(&config);
+        if (!client) {
+            ESP_LOGE(TAG, "[Stream] HTTP client init failed");
+            return ESP_FAIL;
+        }
+        esp_err_t err = esp_http_client_open(client, 0);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "[Stream] open failed: %s", esp_err_to_name(err));
+            esp_http_client_cleanup(client);
+            return err;
+        }
+        content_len = esp_http_client_fetch_headers(client);
+        if (content_len < 0) {
+            ESP_LOGE(TAG, "[Stream] fetch headers failed: %lld", (long long)content_len);
+            esp_http_client_close(client);
+            esp_http_client_cleanup(client);
+            return ESP_FAIL;
+        }
+        const int status = esp_http_client_get_status_code(client);
+        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+            std::string next_url;
+            const bool ok_redirect = redirects < 4 && !open_ctx.location.empty() &&
+                                     _resolve_redirect_url(current_url, open_ctx.location, &next_url);
+            esp_http_client_close(client);
+            esp_http_client_cleanup(client);
+            client = nullptr;
+            if (!ok_redirect) {
+                ESP_LOGE(TAG, "[Stream] redirect rejected or limit reached");
+                return ESP_FAIL;
+            }
+            current_url = next_url;
+            continue;
+        }
+        if (status != 200) {
+            ESP_LOGE(TAG, "[Stream] unexpected HTTP status %d", status);
+            esp_http_client_close(client);
+            esp_http_client_cleanup(client);
+            return ESP_FAIL;
+        }
+        break;
+    }
+    if (!client) return ESP_FAIL;
+
+    ezdata_photo_stream *s = new (std::nothrow) ezdata_photo_stream();
+    if (!s) {
+        esp_http_client_close(client);
+        esp_http_client_cleanup(client);
+        return ESP_ERR_NO_MEM;
+    }
+    s->client   = client;
+    s->max_size = max_size;
+    if (content_len > 0) {
+        if ((uint64_t)content_len > (uint64_t)max_size) {
+            ESP_LOGE(TAG, "[Stream] Content-Length %lld exceeds limit %u", (long long)content_len, (unsigned)max_size);
+            esp_http_client_close(client);
+            esp_http_client_cleanup(client);
+            delete s;
+            return ESP_ERR_INVALID_SIZE;
+        }
+        s->content_length = content_len;
+        s->chunked        = false;
+    } else if (open_ctx.has_content_length && open_ctx.content_length_hdr > 0) {
+        if ((uint64_t)open_ctx.content_length_hdr > (uint64_t)max_size) {
+            ESP_LOGE(TAG, "[Stream] Content-Length %lld exceeds limit %u", (long long)open_ctx.content_length_hdr,
+                     (unsigned)max_size);
+            esp_http_client_close(client);
+            esp_http_client_cleanup(client);
+            delete s;
+            return ESP_ERR_INVALID_SIZE;
+        }
+        s->content_length = open_ctx.content_length_hdr;
+        s->chunked        = false;
+    } else {
+        s->content_length = -1;
+        s->chunked        = open_ctx.chunked_header;
+    }
+    ESP_LOGI(TAG, "[Stream] opened: chunked=%d content_length=%lld max=%u", s->chunked ? 1 : 0,
+             (long long)s->content_length, (unsigned)max_size);
+    *out_stream = s;
+    return ESP_OK;
+}
+
+esp_err_t ezdata_photo_stream_open(int index, size_t max_size, ezdata_photo_stream_handle_t *out_stream)
+{
+    if (!out_stream) return ESP_ERR_INVALID_ARG;
+    *out_stream = nullptr;
+    _ezdata_state_lock();
+    if (g_ezdata_photo_link_list.empty()) {
+        _ezdata_state_unlock();
+        ESP_LOGE(TAG, "[Stream] photo list is empty");
+        return ESP_ERR_NOT_FOUND;
+    }
+    const int count  = (int)g_ezdata_photo_link_list.size();
+    const int actual = ((index % count) + count) % count;
+    std::string url  = g_ezdata_photo_link_list[actual];
+    _ezdata_state_unlock();
+    esp_err_t err = _stream_open_url_internal(url.c_str(), max_size, out_stream);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "[Stream] photo [%d]->[%d/%d]", index, actual, count);
+    }
+    return err;
+}
+
+esp_err_t ezdata_photo_stream_open_url(const char *url, size_t max_size, ezdata_photo_stream_handle_t *out_stream)
+{
+    if (!out_stream) return ESP_ERR_INVALID_ARG;
+    *out_stream = nullptr;
+    if (!url || !url[0]) return ESP_ERR_INVALID_ARG;
+    return _stream_open_url_internal(url, max_size, out_stream);
+}
+
+esp_err_t ezdata_photo_stream_read(ezdata_photo_stream_handle_t s, uint8_t *buf, size_t len, size_t *out_read)
+{
+    if (!s || !out_read) return ESP_ERR_INVALID_ARG;
+    *out_read = 0;
+    if (s->failed) return ESP_FAIL;
+    if (!buf && len > 0) return ESP_ERR_INVALID_ARG;
+    if (len == 0 || s->eof) return ESP_OK;
+
+    if (s->content_length >= 0 && s->received >= (size_t)s->content_length) {
+        s->eof = true;
+        return ESP_OK;
+    }
+
+    if (s->received >= s->max_size) {
+        char probe = 0;
+        int r      = -ESP_ERR_HTTP_EAGAIN;
+        for (int attempt = 0; attempt < 10 && r == -ESP_ERR_HTTP_EAGAIN; ++attempt) {
+            if (attempt > 0) vTaskDelay(pdMS_TO_TICKS(50));
+            r = esp_http_client_read(s->client, &probe, 1);
+        }
+        if (r < 0) {
+            s->failed = true;
+            return ESP_FAIL;
+        }
+        if (r > 0) {
+            ESP_LOGE(TAG, "[Stream] payload exceeds limit %u", (unsigned)s->max_size);
+            s->failed = true;
+            return ESP_ERR_INVALID_SIZE;
+        }
+        s->eof = true;
+        return ESP_OK;
+    }
+
+    size_t want            = len;
+    const size_t remaining = s->max_size - s->received;
+    if (want > remaining) want = remaining;
+    if (want > 4096) want = 4096;
+    size_t got = 0;
+    while (got < want) {
+        int r = esp_http_client_read(s->client, reinterpret_cast<char *>(buf + got), (int)(want - got));
+        if (r == -ESP_ERR_HTTP_EAGAIN) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            r = esp_http_client_read(s->client, reinterpret_cast<char *>(buf + got), (int)(want - got));
+        }
+        if (r < 0) {
+            ESP_LOGE(TAG, "[Stream] read failed after %u bytes", (unsigned)s->received);
+            s->failed = true;
+            return ESP_FAIL;
+        }
+        if (r == 0) {
+            s->eof = true;
+            break;
+        }
+        got += (size_t)r;
+        s->received += (size_t)r;
+    }
+    *out_read = got;
+    return ESP_OK;
+}
+
+esp_err_t ezdata_photo_stream_finish(ezdata_photo_stream_handle_t s)
+{
+    if (!s) return ESP_ERR_INVALID_ARG;
+    if (s->failed) return ESP_FAIL;
+    if (s->verified) return ESP_OK;
+    if (!s->eof) {
+        uint8_t sink[512];
+        for (;;) {
+            size_t got    = 0;
+            esp_err_t err = ezdata_photo_stream_read(s, sink, sizeof(sink), &got);
+            if (err != ESP_OK) return err;
+            if (got == 0) break;
+        }
+    }
+    if (s->content_length >= 0) {
+        if ((int64_t)s->received != s->content_length) {
+            ESP_LOGE(TAG, "[Stream] incomplete fixed body: %u/%lld", (unsigned)s->received,
+                     (long long)s->content_length);
+            s->failed = true;
+            return ESP_FAIL;
+        }
+        if (!esp_http_client_is_complete_data_received(s->client)) {
+            ESP_LOGE(TAG, "[Stream] fixed body not complete");
+            s->failed = true;
+            return ESP_FAIL;
+        }
+    } else if (s->chunked) {
+        if (!esp_http_client_is_complete_data_received(s->client)) {
+            ESP_LOGE(TAG, "[Stream] chunked body not complete");
+            s->failed = true;
+            return ESP_FAIL;
+        }
+    } else if (!s->eof) {
+        s->failed = true;
+        return ESP_FAIL;
+    }
+    if (s->received > s->max_size) {
+        s->failed = true;
+        return ESP_ERR_INVALID_SIZE;
+    }
+    s->verified = true;
+    return ESP_OK;
+}
+
+void ezdata_photo_stream_close(ezdata_photo_stream_handle_t s)
+{
+    if (!s) return;
+    if (s->client) {
+        esp_http_client_close(s->client);
+        esp_http_client_cleanup(s->client);
+        s->client = nullptr;
+    }
+    delete s;
+}
+
+size_t ezdata_photo_stream_received(ezdata_photo_stream_handle_t s)
+{
+    return s ? s->received : 0;
+}
+
+int64_t ezdata_photo_stream_content_length(ezdata_photo_stream_handle_t s)
+{
+    return s ? s->content_length : -1;
+}
+
+bool ezdata_photo_stream_is_chunked(ezdata_photo_stream_handle_t s)
+{
+    return s ? s->chunked : false;
+}
+
 size_t ezdata_get_photo_count()
 {
-    return g_ezdata_photo_link_list.size();
+    _ezdata_state_lock();
+    const size_t count = g_ezdata_photo_link_list.size();
+    _ezdata_state_unlock();
+    return count;
 }
 
 const char *ezdata_get_photo_url(size_t index)
 {
-    if (index >= g_ezdata_photo_link_list.size()) return nullptr;
-    return g_ezdata_photo_link_list[index].c_str();
+    _ezdata_state_lock();
+    const char *url = (index < g_ezdata_photo_link_list.size()) ? g_ezdata_photo_link_list[index].c_str() : nullptr;
+    _ezdata_state_unlock();
+    return url;
 }
 
 bool ezdata_has_new_photo()
 {
-    if (g_latest_photo_url.empty()) return false;
-    if ((int32_t)(millis() - g_latest_photo_ready_at_ms) < 0) return false;
-    xEventGroupSetBits(g_ezdata_event_group, EZDATA_NEW_PHOTO_AVAILABLE_BIT);
+    _ezdata_state_lock();
+    const bool ready = !g_latest_photo_url.empty() && (int32_t)(millis() - g_latest_photo_ready_at_ms) >= 0;
+    _ezdata_state_unlock();
+    if (!ready) return false;
+    if (g_ezdata_event_group) {
+        xEventGroupSetBits(g_ezdata_event_group, EZDATA_NEW_PHOTO_AVAILABLE_BIT);
+    }
     return true;
 }
 
 const char *ezdata_get_new_photo_url()
 {
-    return g_latest_photo_url.empty() ? nullptr : g_latest_photo_url.c_str();
+    _ezdata_state_lock();
+    const char *url = g_latest_photo_url.empty() ? nullptr : g_latest_photo_url.c_str();
+    _ezdata_state_unlock();
+    return url;
+}
+
+const char *ezdata_get_new_photo_update_time()
+{
+    _ezdata_state_lock();
+    const char *time = g_latest_photo_update_time.empty() ? nullptr : g_latest_photo_update_time.c_str();
+    _ezdata_state_unlock();
+    return time;
 }
 
 void ezdata_clear_new_photo_flag()
 {
+    _ezdata_state_lock();
     g_latest_photo_url.clear();
+    g_latest_photo_update_time.clear();
     g_latest_photo_ready_at_ms = 0;
-    xEventGroupClearBits(g_ezdata_event_group, EZDATA_NEW_PHOTO_AVAILABLE_BIT);
+    _ezdata_state_unlock();
+    if (g_ezdata_event_group) {
+        xEventGroupClearBits(g_ezdata_event_group, EZDATA_NEW_PHOTO_AVAILABLE_BIT);
+    }
 }
 
 bool ezdata_has_image_record()
 {
-    return g_has_image_record;
+    _ezdata_state_lock();
+    const bool has = g_has_image_record;
+    _ezdata_state_unlock();
+    return has;
 }
 
 const char *ezdata_get_image_record_url()
 {
-    return g_has_image_record ? g_image_record_url.c_str() : nullptr;
+    _ezdata_state_lock();
+    const char *url = g_has_image_record ? g_image_record_url.c_str() : nullptr;
+    _ezdata_state_unlock();
+    return url;
+}
+
+const char *ezdata_get_image_record_update_time()
+{
+    _ezdata_state_lock();
+    const char *time =
+        (g_has_image_record && !g_image_record_update_time.empty()) ? g_image_record_update_time.c_str() : nullptr;
+    _ezdata_state_unlock();
+    return time;
 }
 
 uint8_t ezdata_get_image_record_fingerprint()
 {
-    return g_image_record_fingerprint;
+    _ezdata_state_lock();
+    const uint8_t fp = g_image_record_fingerprint;
+    _ezdata_state_unlock();
+    return fp;
 }
 
 void ezdata_mark_image_record_persisted()
 {
+    _ezdata_state_lock();
     g_image_record_stored_fingerprint = g_image_record_fingerprint;
+    g_image_record_stored_url         = g_image_record_url;
+    g_image_record_stored_update_time = g_image_record_update_time;
     g_image_record_updated            = false;
+    _ezdata_state_unlock();
 }
 
 bool ezdata_take_image_update_flag()
 {
+    _ezdata_state_lock();
     bool updated           = g_image_record_updated;
     g_image_record_updated = false;
+    _ezdata_state_unlock();
     return updated;
 }

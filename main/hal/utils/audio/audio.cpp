@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <M5Unified.h>
 #include <random>
+#include <utility>
+#include "freertos/FreeRTOS.h"
+#include "audio.h"
 
 namespace audio {
 
@@ -45,7 +48,7 @@ void play_tone(int frequency, double duration_sec)
     M5.Speaker.playRaw(buffer.data(), buffer.size());
 }
 
-void play_melody(const std::vector<int>& midi_list, double duration_sec = 0.1)
+void play_melody(const std::vector<int>& midi_list, double duration_sec)
 {
     if (M5.Speaker.getVolume() <= 0) {
         return;
@@ -93,7 +96,7 @@ void play_tone_from_midi(int midi, double duration_sec)
     play_tone(static_cast<int>(freq), duration_sec);
 }
 
-void play_random_tone(int semitone_shift = 0, double duration_sec = 0.15)
+void play_random_tone(int semitone_shift, double duration_sec)
 {
     if (M5.Speaker.getVolume() <= 0) {
         return;
@@ -106,6 +109,91 @@ void play_random_tone(int semitone_shift = 0, double duration_sec = 0.15)
     int index = dist(gen);
     int midi  = c_major_scale[index] + semitone_shift;
     play_tone_from_midi(midi, duration_sec);
+}
+
+namespace {
+std::vector<int16_t> s_prompt_pool[4];
+int s_prompt_pool_index   = 0;
+portMUX_TYPE s_prompt_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void build_tone_segment(std::vector<int16_t>& out, int sample_rate, double start_hz, double end_hz, double duration_sec,
+                        double amplitude)
+{
+    const int samples = static_cast<int>(sample_rate * duration_sec);
+    if (samples <= 0) return;
+    const int fade = std::min(200, samples / 4);
+    double phase   = 0.0;
+    for (int i = 0; i < samples; ++i) {
+        const double t    = (samples > 1) ? (double)i / (double)(samples - 1) : 0.0;
+        const double freq = start_hz + (end_hz - start_hz) * t;
+        phase += 2.0 * M_PI * freq / (double)sample_rate;
+        double env = 1.0;
+        if (i < fade) env = (double)i / (double)fade;
+        if (i >= samples - fade) env = (double)(samples - i) / (double)fade;
+        out.push_back((int16_t)(amplitude * env * std::sin(phase)));
+    }
+}
+
+void build_silence(std::vector<int16_t>& out, int sample_rate, double duration_sec)
+{
+    const int samples = static_cast<int>(sample_rate * duration_sec);
+    for (int i = 0; i < samples; ++i) out.push_back(0);
+}
+
+void queue_prompt_samples(std::vector<int16_t>&& samples, uint32_t sample_rate)
+{
+    portENTER_CRITICAL(&s_prompt_mux);
+    M5.Speaker.stop();
+    std::vector<int16_t>& slot = s_prompt_pool[s_prompt_pool_index];
+    s_prompt_pool_index        = (s_prompt_pool_index + 1) % 4;
+    slot.swap(samples);
+    if (!slot.empty()) {
+        M5.Speaker.playRaw(slot.data(), slot.size(), sample_rate, false, 1, -1, true);
+    }
+    portEXIT_CRITICAL(&s_prompt_mux);
+}
+}  // namespace
+
+void stop_prompt()
+{
+    portENTER_CRITICAL(&s_prompt_mux);
+    M5.Speaker.stop();
+    portEXIT_CRITICAL(&s_prompt_mux);
+}
+
+void play_prompt(PromptSound sound)
+{
+    if (M5.Speaker.getVolume() <= 0) return;
+    uint32_t sample_rate = M5.Speaker.config().sample_rate;
+    if (sample_rate == 0) sample_rate = 44100;
+    std::vector<int16_t> samples;
+    const double amp = 32767.0 * 0.30;
+    switch (sound) {
+        case PromptSound::ButtonShort:
+            build_tone_segment(samples, (int)sample_rate, 880.0, 880.0, 0.090, amp);
+            break;
+        case PromptSound::LongHigh:
+            build_tone_segment(samples, (int)sample_rate, 1245.0, 1245.0, 0.45, amp);
+            break;
+        case PromptSound::RefreshSuccess:
+            build_tone_segment(samples, (int)sample_rate, 660.0, 990.0, 0.16, amp);
+            break;
+        case PromptSound::RefreshFail:
+            build_tone_segment(samples, (int)sample_rate, 660.0, 330.0, 0.18, amp);
+            break;
+        case PromptSound::WifiSuccess:
+            build_tone_segment(samples, (int)sample_rate, 660.0, 660.0, 0.11, amp);
+            build_silence(samples, (int)sample_rate, 0.04);
+            build_tone_segment(samples, (int)sample_rate, 990.0, 990.0, 0.14, amp);
+            break;
+        case PromptSound::WifiFail:
+            for (int i = 0; i < 3; ++i) {
+                build_tone_segment(samples, (int)sample_rate, 330.0, 330.0, 0.07, amp);
+                if (i < 2) build_silence(samples, (int)sample_rate, 0.05);
+            }
+            break;
+    }
+    if (!samples.empty()) queue_prompt_samples(std::move(samples), sample_rate);
 }
 
 }  // namespace audio
