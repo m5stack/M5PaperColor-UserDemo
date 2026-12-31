@@ -16,8 +16,8 @@ The same firmware supports both models and detects the board automatically at bo
 
 ## Dependencies
 
-- M5GFX submodule pinned at `92e866988efe02515357a291c44a0a63ce81c372` for PV61522 dithering support.
-- M5Unified `0.3.2` submodule pinned at `9aac9ffe76ad186583d9a155dc45bb98e551976c`.
+- M5GFX `0.3.3` submodule pinned at `0ef95eeccf50cfc4bd477419a4617abc14f049f0` for PV61522 dithering support.
+- M5Unified `0.3.3` submodule pinned at `161dff312b44daf9ffc53d2522c5a26a935c63fd`.
 - M5PM1 component `^1.0.7`.
 
 ## IDF Build
