@@ -58,21 +58,21 @@ static hal_storage_ctx_t s_ctx = {
     /* .sd_spi_attached  = */ false,
 };
 
-static SemaphoreHandle_t s_storage_lock = NULL;
-static SemaphoreHandle_t s_write10_done = NULL;
-static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
-static int s_lock_depth = 0;
-static int s_app_lock_depth = 0;
+static SemaphoreHandle_t s_storage_lock          = NULL;
+static SemaphoreHandle_t s_write10_done          = NULL;
+static portMUX_TYPE s_state_mux                  = portMUX_INITIALIZER_UNLOCKED;
+static int s_lock_depth                          = 0;
+static int s_app_lock_depth                      = 0;
 static tinyusb_msc_mount_point_t s_desired_mount = TINYUSB_MSC_STORAGE_MOUNT_APP;
-static bool s_mount_request_pending = false;
-static volatile bool s_usb_host_write_allowed = false;
-static volatile bool s_usb_attached = false;
-static volatile bool s_usb_suspended = false;
-static volatile bool s_host_ejected = false;
-static volatile bool s_usb_self_disconnected = false;
-static volatile bool s_usb_write10_active = false;
-static volatile int s_mount_event_result = 0;
-static TaskHandle_t s_usb_task_handle = NULL;
+static bool s_mount_request_pending              = false;
+static volatile bool s_usb_host_write_allowed    = false;
+static volatile bool s_usb_attached              = false;
+static volatile bool s_usb_suspended             = false;
+static volatile bool s_host_ejected              = false;
+static volatile bool s_usb_self_disconnected     = false;
+static volatile bool s_usb_write10_active        = false;
+static volatile int s_mount_event_result         = 0;
+static TaskHandle_t s_usb_task_handle            = NULL;
 
 #define BASE_PATH "/data"
 
@@ -222,7 +222,7 @@ static bool storage_verify_app_mount(void)
     if (stat(BASE_PATH, &st) != 0 || !S_ISDIR(st.st_mode)) {
         return false;
     }
-    uint64_t total = 0;
+    uint64_t total      = 0;
     uint64_t free_bytes = 0;
     if (esp_vfs_fat_info(BASE_PATH, &total, &free_bytes) != ESP_OK) {
         return false;
@@ -271,7 +271,7 @@ static esp_err_t storage_switch_to_usb_hw(bool connect_usb)
         return ESP_ERR_INVALID_STATE;
     }
     tinyusb_msc_mount_point_t current = TINYUSB_MSC_STORAGE_MOUNT_APP;
-    bool ok = (tinyusb_msc_get_storage_mount_point(s_ctx.storage_hdl, &current) == ESP_OK &&
+    bool ok                           = (tinyusb_msc_get_storage_mount_point(s_ctx.storage_hdl, &current) == ESP_OK &&
                current == TINYUSB_MSC_STORAGE_MOUNT_USB && storage_verify_vfs_absent());
     if (!ok) {
         if (current == TINYUSB_MSC_STORAGE_MOUNT_USB && !storage_verify_vfs_absent()) {
@@ -279,7 +279,7 @@ static esp_err_t storage_switch_to_usb_hw(bool connect_usb)
         }
         tinyusb_msc_set_storage_mount_point(s_ctx.storage_hdl, TINYUSB_MSC_STORAGE_MOUNT_USB);
         current = TINYUSB_MSC_STORAGE_MOUNT_APP;
-        ok = (tinyusb_msc_get_storage_mount_point(s_ctx.storage_hdl, &current) == ESP_OK &&
+        ok      = (tinyusb_msc_get_storage_mount_point(s_ctx.storage_hdl, &current) == ESP_OK &&
               current == TINYUSB_MSC_STORAGE_MOUNT_USB && storage_verify_vfs_absent());
     }
     if (!ok) {
@@ -303,7 +303,7 @@ extern "C" bool tud_msc_is_writable_cb(uint8_t lun)
     portENTER_CRITICAL(&s_state_mux);
     if (s_usb_host_write_allowed && s_ctx.storage_created && s_ctx.storage_hdl) {
         s_usb_write10_active = true;
-        allowed = true;
+        allowed              = true;
     }
     portEXIT_CRITICAL(&s_state_mux);
     if (!allowed) {
@@ -366,7 +366,7 @@ extern "C" void tud_msc_scsi_complete_cb(uint8_t lun, uint8_t const scsi_cmd[16]
             ESP_LOGI(TAG, "USB host loaded storage");
             s_host_ejected = false;
             storage_request_mount_point((s_usb_attached && !s_usb_suspended) ? TINYUSB_MSC_STORAGE_MOUNT_USB
-                                                                              : TINYUSB_MSC_STORAGE_MOUNT_APP);
+                                                                             : TINYUSB_MSC_STORAGE_MOUNT_APP);
         }
     }
 }
@@ -647,10 +647,9 @@ static void storage_finalize_unlock_locked(void)
     tinyusb_msc_mount_point_t pending;
     if (!storage_peek_pending(&pending) && storage_host_active()) {
         tinyusb_msc_mount_point_t current = TINYUSB_MSC_STORAGE_MOUNT_APP;
-        const bool app_owned =
-            (s_ctx.storage_created && s_ctx.storage_hdl &&
-             tinyusb_msc_get_storage_mount_point(s_ctx.storage_hdl, &current) == ESP_OK &&
-             current == TINYUSB_MSC_STORAGE_MOUNT_APP);
+        const bool app_owned              = (s_ctx.storage_created && s_ctx.storage_hdl &&
+                                tinyusb_msc_get_storage_mount_point(s_ctx.storage_hdl, &current) == ESP_OK &&
+                                current == TINYUSB_MSC_STORAGE_MOUNT_APP);
         if (app_owned || s_usb_self_disconnected) {
             storage_set_pending(TINYUSB_MSC_STORAGE_MOUNT_USB);
         }
@@ -819,9 +818,9 @@ static void usb_event_cb(tinyusb_event_t *event, void *arg)
     switch (event->id) {
         case TINYUSB_EVENT_ATTACHED:
             s_usb_self_disconnected = false;
-            s_usb_attached           = true;
-            s_usb_suspended          = false;
-            s_host_ejected           = false;
+            s_usb_attached          = true;
+            s_usb_suspended         = false;
+            s_host_ejected          = false;
             ESP_LOGI(TAG, "USB attached");
             storage_request_mount_point(TINYUSB_MSC_STORAGE_MOUNT_USB);
             break;
@@ -831,9 +830,9 @@ static void usb_event_cb(tinyusb_event_t *event, void *arg)
                 ESP_LOGI(TAG, "USB detached for local re-enumeration");
                 break;
             }
-            s_usb_attached           = false;
-            s_usb_suspended          = false;
-            s_host_ejected           = false;
+            s_usb_attached  = false;
+            s_usb_suspended = false;
+            s_host_ejected  = false;
             ESP_LOGI(TAG, "USB detached");
             storage_request_mount_point(TINYUSB_MSC_STORAGE_MOUNT_APP);
             break;
@@ -854,7 +853,7 @@ static void usb_event_cb(tinyusb_event_t *event, void *arg)
             s_usb_suspended = false;
             ESP_LOGI(TAG, "USB resumed");
             storage_request_mount_point((s_usb_attached && !s_host_ejected) ? TINYUSB_MSC_STORAGE_MOUNT_USB
-                                                                              : TINYUSB_MSC_STORAGE_MOUNT_APP);
+                                                                            : TINYUSB_MSC_STORAGE_MOUNT_APP);
             break;
     }
 }
@@ -1114,12 +1113,12 @@ static esp_err_t _bringup(hal_storage_media_t media)
 {
     esp_err_t ret = ESP_OK;
 
-    s_usb_host_write_allowed  = false;
-    s_usb_attached            = false;
-    s_usb_suspended           = false;
-    s_host_ejected            = false;
-    s_usb_self_disconnected   = false;
-    s_usb_write10_active      = false;
+    s_usb_host_write_allowed = false;
+    s_usb_attached           = false;
+    s_usb_suspended          = false;
+    s_host_ejected           = false;
+    s_usb_self_disconnected  = false;
+    s_usb_write10_active     = false;
     portENTER_CRITICAL(&s_state_mux);
     s_mount_request_pending = false;
     s_desired_mount         = TINYUSB_MSC_STORAGE_MOUNT_APP;
