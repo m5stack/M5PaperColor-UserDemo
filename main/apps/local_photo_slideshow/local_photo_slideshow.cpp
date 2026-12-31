@@ -109,11 +109,13 @@ void PhotoSlideshow::applyModelDefaultAlbum()
 {
     if (!papercolor_is_max() || hal_storage_get_media() != APP_STORAGE_MEDIA_SPIFLASH) return;
 
-    hal_storage_prepare_photo_fs_access();
-    hal_storage_lock();
+    if (hal_storage_app_lock() != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to acquire storage for default album");
+        return;
+    }
     const bool local_fat_ready = (hal_storage_get_media() == APP_STORAGE_MEDIA_SPIFLASH);
     default_album_apply_for_model(papercolor_is_max(), local_fat_ready, _dir_path);
-    hal_storage_unlock();
+    hal_storage_app_unlock();
 }
 
 bool PhotoSlideshow::init(const char *dir_path, uint16_t interval_min)
@@ -511,10 +513,14 @@ bool PhotoSlideshow::displayPhoto(uint16_t index)
     const std::string filename = _photo_list[index];
     const char *path           = filename.c_str();
 
-    hal_storage_prepare_photo_fs_access();
-    hal_storage_lock();
+    if (hal_storage_app_lock() != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to acquire storage for image: %s", path);
+        hal.statusEventSend(OPERATION_EVENT_ERROR_IMAGE_READ);
+        hal.playPromptSound(audio::PromptSound::RefreshFail);
+        return false;
+    }
     if (!get_image_size_from_file(path, &image_width, &image_height)) {
-        hal_storage_unlock();
+        hal_storage_app_unlock();
         ESP_LOGE(TAG, "Failed to read image size: %s", path);
         hal.statusEventSend(OPERATION_EVENT_ERROR_IMAGE_READ);
         hal.playPromptSound(audio::PromptSound::RefreshFail);
@@ -561,7 +567,7 @@ bool PhotoSlideshow::displayPhoto(uint16_t index)
         M5.Display.setEpdMode(epd_mode_t::epd_quality);
     }
     app_manager_canvas_unlock();
-    hal_storage_unlock();
+    hal_storage_app_unlock();
     hal.playPromptSound(displayed ? audio::PromptSound::RefreshSuccess : audio::PromptSound::RefreshFail);
     if (!displayed) return false;
 
@@ -596,11 +602,13 @@ bool PhotoSlideshow::displayPhotoByPath(const char *path)
 bool PhotoSlideshow::scanPhotos()
 {
     _photo_list.clear();
-    hal_storage_prepare_photo_fs_access();
-    hal_storage_lock();
+    if (hal_storage_app_lock() != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to acquire storage for scanning: %s", _dir_path);
+        return false;
+    }
     DIR *dir = opendir(_dir_path);
     if (!dir) {
-        hal_storage_unlock();
+        hal_storage_app_unlock();
         ESP_LOGW(TAG, "Cannot open dir: %s", _dir_path);
         return false;
     }
@@ -614,7 +622,7 @@ bool PhotoSlideshow::scanPhotos()
         }
     }
     closedir(dir);
-    hal_storage_unlock();
+    hal_storage_app_unlock();
     std::sort(_photo_list.begin(), _photo_list.end());
     ESP_LOGD(TAG, "Scanned %d photos in %s", (int)_photo_list.size(), _dir_path);
     return !_photo_list.empty();

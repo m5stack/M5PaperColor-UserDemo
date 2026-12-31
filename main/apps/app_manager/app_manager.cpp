@@ -629,18 +629,20 @@ static void show_wifi_config_qrcode(const char* ap_ssid)
 #else
         const char* bg_path = "/data/PaperColor.png";
         hal.Canvas->fillScreen(TFT_WHITE);
-        hal_storage_prepare_photo_fs_access();
-        hal_storage_lock();
-        if (get_image_size_from_file(bg_path, &img_w, &img_h)) {
-            float s    = std::min((float)scr_w / img_w, (float)scr_h / img_h);
-            int draw_x = (scr_w - (int)(img_w * s)) / 2;
-            int draw_y = (scr_h - (int)(img_h * s)) / 2;
-            png_yield::FileWrapper png(bg_path);
-            if (png.ready()) {
-                hal.Canvas->drawPng(&png, draw_x, draw_y, 0, 0, 0, 0, s, s);
+        if (hal_storage_app_lock() == ESP_OK) {
+            if (get_image_size_from_file(bg_path, &img_w, &img_h)) {
+                float s    = std::min((float)scr_w / img_w, (float)scr_h / img_h);
+                int draw_x = (scr_w - (int)(img_w * s)) / 2;
+                int draw_y = (scr_h - (int)(img_h * s)) / 2;
+                png_yield::FileWrapper png(bg_path);
+                if (png.ready()) {
+                    hal.Canvas->drawPng(&png, draw_x, draw_y, 0, 0, 0, 0, s, s);
+                }
             }
+            hal_storage_app_unlock();
+        } else {
+            ESP_LOGW(TAG, "Failed to acquire storage for background");
         }
-        hal_storage_unlock();
 #endif
 
         // Clear the QR code area

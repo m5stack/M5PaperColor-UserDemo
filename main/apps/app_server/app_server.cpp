@@ -270,12 +270,10 @@ static esp_err_t send_error_response(httpd_req_t *req, int code, const char *msg
     return ESP_FAIL;
 }
 
-static esp_err_t send_file_response(httpd_req_t *req, const char *path)
+static esp_err_t send_file_locked(httpd_req_t *req, const char *path)
 {
-    hal_storage_lock();
     FILE *f = fopen(path, "rb");
     if (!f) {
-        hal_storage_unlock();
         return send_error_response(req, 404, "not found");
     }
     httpd_resp_set_type(req, get_mime(path));
@@ -296,11 +294,20 @@ static esp_err_t send_file_response(httpd_req_t *req, const char *path)
         }
     }
     fclose(f);
-    hal_storage_unlock();
     if (err != ESP_OK) {
         return err;
     }
     return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static esp_err_t send_file_response(httpd_req_t *req, const char *path)
+{
+    if (hal_storage_app_lock() != ESP_OK) {
+        return send_error_response(req, 503, "storage unavailable");
+    }
+    esp_err_t err = send_file_locked(req, path);
+    hal_storage_app_unlock();
+    return err;
 }
 
 /* ==== Image naming (image001.jpg … image999.jpg) ==== */
@@ -747,8 +754,10 @@ static esp_err_t h_photos_list(httpd_req_t *req)
     }
 
     int total = 0;
-    hal_storage_prepare_photo_fs_access();
-    hal_storage_lock();
+    if (hal_storage_app_lock() != ESP_OK) {
+        free(photos);
+        return send_error_response(req, 503, "storage unavailable");
+    }
     DIR *directory = opendir(BASE_PATH);
     if (directory) {
         struct dirent *entry;
@@ -776,7 +785,7 @@ static esp_err_t h_photos_list(httpd_req_t *req)
         }
         closedir(directory);
     }
-    hal_storage_unlock();
+    hal_storage_app_unlock();
 
     for (int i = 1; i < total; i++) {
         photo_entry_t current_photo = photos[i];
@@ -1009,8 +1018,10 @@ static esp_err_t h_photos_upload(httpd_req_t *req)
         return true;
     };
 
-    hal_storage_prepare_photo_fs_access();
-    hal_storage_lock();
+    if (hal_storage_app_lock() != ESP_OK) {
+        free(inbuf);
+        return send_error_response(req, 503, "storage unavailable");
+    }
     unlink(UPLOAD_TEMP_PATH);
 
     uint64_t storage_total        = 0;
@@ -1283,7 +1294,7 @@ static esp_err_t h_photos_upload(httpd_req_t *req)
 
     if (!ok) {
         unlink(UPLOAD_TEMP_PATH);
-        hal_storage_unlock();
+        hal_storage_app_unlock();
         free(inbuf);
         if (too_large) {
             return send_error_response(req, 413, "file too large");
@@ -1305,7 +1316,7 @@ static esp_err_t h_photos_upload(httpd_req_t *req)
         }
         return send_error_response(req, 400, "invalid image");
     }
-    hal_storage_unlock();
+    hal_storage_app_unlock();
     free(inbuf);
 
     cJSON *r = cJSON_CreateObject();
@@ -1347,10 +1358,11 @@ static esp_err_t h_photos_delete(httpd_req_t *req)
 
     char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/%s", BASE_PATH, decoded_name);
-    hal_storage_prepare_photo_fs_access();
-    hal_storage_lock();
+    if (hal_storage_app_lock() != ESP_OK) {
+        return send_error_response(req, 503, "storage unavailable");
+    }
     int rc = unlink(path);
-    hal_storage_unlock();
+    hal_storage_app_unlock();
     if (rc != 0) {
         return send_error_response(req, 404, "not found");
     }
@@ -1368,12 +1380,15 @@ static esp_err_t h_storage(httpd_req_t *req)
     uint64_t free  = 0;
     uint64_t used  = 0;
 
-    hal_storage_prepare_photo_fs_access();
+    if (hal_storage_app_lock() != ESP_OK) {
+        return send_error_response(req, 503, "storage unavailable");
+    }
     if (esp_vfs_fat_info(BASE_PATH, &total, &free) == ESP_OK) {
         used = total - free;
     } else {
         ESP_LOGW(TAG, "esp_vfs_fat_info failed");
     }
+    hal_storage_app_unlock();
 
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "total", (double)total);
@@ -1605,10 +1620,6 @@ static esp_err_t h_data_serve(httpd_req_t *req)
     if (snprintf(full, sizeof(full), "%s/%s", BASE_PATH, decoded) >= (int)sizeof(full)) {
         return send_error_response(req, 404, "not found");
     }
-    struct stat st;
-    if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
-        return send_error_response(req, 404, "not found");
-    }
     return send_file_response(req, full);
 }
 
@@ -1635,17 +1646,25 @@ static esp_err_t h_photos_display(httpd_req_t *req)
         return send_error_response(req, 403, "invalid path");
     }
 
-    /* Check whether the file exists */
+    /* Check whether the file exists under a short storage critical section. */
     char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/%s", BASE_PATH, name);
-    struct stat st;
-    hal_storage_prepare_photo_fs_access();
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+    bool photo_found = false;
+    {
+        struct stat st;
+        if (hal_storage_app_lock() != ESP_OK) {
+            cJSON_Delete(j);
+            return send_error_response(req, 503, "storage unavailable");
+        }
+        photo_found = (stat(path, &st) == 0 && S_ISREG(st.st_mode));
+        hal_storage_app_unlock();
+    }
+    if (!photo_found) {
         cJSON_Delete(j);
         return send_error_response(req, 404, "not found");
     }
 
-    /* Call the local album to display the image */
+    /* Release storage before taking _album_mutex inside displayPhotoByPath(). */
     if (!photo_slideshow.displayPhotoByPath(path)) {
         cJSON_Delete(j);
         return send_error_response(req, 500, "Photo display failed");
@@ -1724,10 +1743,16 @@ static esp_err_t h_static_serve(httpd_req_t *req)
     char full[PATH_MAX];
     snprintf(full, sizeof(full), "%s/%s", BASE_PATH, u);
     struct stat st;
-    if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (hal_storage_app_lock() != ESP_OK) {
         return send_builtin_index(req);
     }
-    return send_file_response(req, full);
+    bool static_found = (stat(full, &st) == 0 && S_ISREG(st.st_mode));
+    esp_err_t err     = static_found ? send_file_locked(req, full) : ESP_FAIL;
+    hal_storage_app_unlock();
+    if (!static_found) {
+        return send_builtin_index(req);
+    }
+    return err;
 #endif
 }
 

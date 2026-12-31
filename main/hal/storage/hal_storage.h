@@ -60,13 +60,19 @@ hal_storage_media_t hal_storage_get_media(void);
 void storage_mount_to_app(void);
 
 /**
- * @brief Prepares storage ownership before photo filesystem access.
+ * @brief Acquires exclusive recursive APP filesystem access.
+ *
+ * Atomically requests, switches and verifies the APP mount. On success the
+ * caller must release with hal_storage_app_unlock(). On failure the lock is
+ * not held and the caller must not access the filesystem.
  */
-void hal_storage_prepare_photo_fs_access(void);
+esp_err_t hal_storage_app_lock(void);
+/** @brief Releases one recursive APP filesystem access. */
+void hal_storage_app_unlock(void);
 
-/** @brief Locks storage access. */
+/** @brief Locks storage management access (does not request APP ownership). */
 void hal_storage_lock(void);
-/** @brief Unlocks storage access. */
+/** @brief Unlocks storage management access. */
 void hal_storage_unlock(void);
 
 extern bool s_spi_bus_inited;

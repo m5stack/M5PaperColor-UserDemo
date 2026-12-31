@@ -81,12 +81,12 @@ dependencies:
       type: idf
     version: 5.5.7
   m5stack/m5gfx:
-    component_hash: dd10a76822c1f05a750907b255239f16e67009359180889c030ff9a170ded48c
+    component_hash: 1b96a0450f1aff01688c7a0559154a12e142ebbab509fc7d8a2b41ff821ddb93
     dependencies: []
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 0.3.2
+    version: 0.3.3
   m5stack/m5pm1:
     component_hash: 731f79d0629e245787440f5419aac5d7a82befeb25f97689d6a2d0331a24a72d
     dependencies:
@@ -107,6 +107,6 @@ direct_dependencies:
 - espressif/qrcode
 - m5stack/m5gfx
 - m5stack/m5pm1
-manifest_hash: 1e1e1ac3fad61cad74f610523590686131a8ec829a4d299d078f686cbd64c474
+manifest_hash: 100c10890829ca66a428d4c0083c86baff6add9474bfb1e3351217ed964eadc1
 target: esp32s3
 version: 2.0.0
